@@ -39,7 +39,6 @@ public sealed class MainForm : Form
     private readonly ComboBox _urlTextBox = new() { DropDownStyle = ComboBoxStyle.DropDown, AutoCompleteMode = AutoCompleteMode.SuggestAppend, AutoCompleteSource = AutoCompleteSource.ListItems };
     private readonly TextBox _outputTextBox = new() { Text = Path.Combine("downloads", DemoDownloadServer.SmallFile) };
     private readonly NumericUpDown _segmentsInput = new() { Minimum = 1, Maximum = 8, Value = 4 };
-    private readonly NumericUpDown _limitInput = new() { Minimum = 0, Maximum = 1024 * 1024, Value = 0, Increment = 128 };
     private readonly Label _statusLabel = new() { AutoSize = true, Text = "Engine local: ready" };
     private readonly DataGridView _grid = new BufferedDataGridView { Dock = DockStyle.Fill, AutoGenerateColumns = false, ReadOnly = true, AllowUserToAddRows = false };
     private readonly ListBox _logListBox = new() { Dock = DockStyle.Fill, Font = new Font("Consolas", 9) };
@@ -114,24 +113,22 @@ public sealed class MainForm : Form
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 170));
         Controls.Add(root);
 
-        var inputPanel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 5 };
+        var inputPanel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4 };
         inputPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 35));
         inputPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 35));
         inputPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 110));
-        inputPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 130));
         inputPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 120));
         root.Controls.Add(inputPanel, 0, 0);
 
         inputPanel.Controls.Add(CreateLabeledControl("URL (2 mục đầu là mô phỏng)", _urlTextBox), 0, 0);
         inputPanel.Controls.Add(CreateOutputPathControl(), 1, 0);
         inputPanel.Controls.Add(CreateLabeledControl("Threads", _segmentsInput), 2, 0);
-        inputPanel.Controls.Add(CreateLabeledControl("Limit KiB/s", _limitInput), 3, 0);
 
         ConfigureButton(_startButton, "Tải xuống", async () => await StartAsync(), width: 112);
         _startButton.Dock = DockStyle.Fill;
         _startButton.Height = 34;
         _startButton.Margin = new Padding(8, 28, 4, 8);
-        inputPanel.Controls.Add(_startButton, 4, 0);
+        inputPanel.Controls.Add(_startButton, 3, 0);
 
         var commandPanel = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.LeftToRight };
         root.Controls.Add(commandPanel, 0, 1);
@@ -258,7 +255,6 @@ public sealed class MainForm : Form
     {
         if (!IsDemoUrl(url)) return;
         _demoServer ??= new DemoDownloadServer(DemoDownloadServer.UiPort);
-        AddLog("Mo phong HTTP Range: 8 MB/s moi yeu cau, 36 MB/s tong.");
     }
 
     private static IDownloadRepository BuildRepository()
@@ -331,21 +327,22 @@ public sealed class MainForm : Form
 
             var outputPath = Path.GetFullPath(rawOutputPath);
             PrepareDemoServer(url.AbsoluteUri);
-            var bandwidthLimit = _limitInput.Value > 0 ? (long?)_limitInput.Value * 1024 : null;
-            var job = await _engine.CreateAsync(new pbl4.Core.CreateDownloadRequest(url, outputPath, (int)_segmentsInput.Value, bandwidthLimit));
+            var job = await _engine.CreateAsync(new pbl4.Core.CreateDownloadRequest(url, outputPath, (int)_segmentsInput.Value));
             var item = ToViewModel(job);
             item.StartedAt = DateTimeOffset.UtcNow;
             AddDownloadItem(item, insertAtTop: true);
             _bindingSource.Position = 0;
             SubscribeToEvents(item.Id);
             UpdateCommandButtons();
-            AddLog($"Created {item.Id} - {item.OutputPath}");
+            var ceiling = Math.Min(job.RequestedConcurrency * DownloadEngineOptions.PerRequestBytesPerSecond,
+                DownloadEngineOptions.PerJobBytesPerSecond);
+            AddLog($"{job.RequestedConcurrency} worker · Trần tải tự động {ceiling / 1_000_000} MB/s · {item.OutputPath}");
 
             _ = Task.Run(async () =>
             {
                 try
                 {
-                    await _engine.StartAsync(job.Id, bandwidthLimit);
+                    await _engine.StartAsync(job.Id);
                 }
                 catch (Exception ex)
                 {

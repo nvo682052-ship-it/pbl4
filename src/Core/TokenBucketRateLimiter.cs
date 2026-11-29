@@ -1,12 +1,14 @@
+using System.Diagnostics;
+
 namespace pbl4.Core;
 
 public sealed class TokenBucketRateLimiter
 {
     private readonly object _lock = new();
-    private readonly long _capacity;
+    private readonly double _capacity;
     private readonly long _refillBytesPerSecond;
     private double _tokens;
-    private DateTimeOffset _lastRefill;
+    private long _lastRefill = Stopwatch.GetTimestamp();
 
     public TokenBucketRateLimiter(long bytesPerSecond)
     {
@@ -15,52 +17,27 @@ public sealed class TokenBucketRateLimiter
             throw new ArgumentOutOfRangeException(nameof(bytesPerSecond));
         }
 
-        _capacity = bytesPerSecond;
+        // Keep at most 50 ms of unused credit after a network or disk stall.
+        _capacity = bytesPerSecond * 0.05;
         _refillBytesPerSecond = bytesPerSecond;
-        _tokens = bytesPerSecond;
-        _lastRefill = DateTimeOffset.UtcNow;
     }
 
-    public async Task WaitAsync(int bytes, CancellationToken cancellationToken = default)
+    public Task WaitAsync(int bytes, CancellationToken cancellationToken = default)
     {
-        if (bytes <= 0)
+        cancellationToken.ThrowIfCancellationRequested();
+        if (bytes <= 0) return Task.CompletedTask;
+        double delayMs;
+        lock (_lock)
         {
-            return;
+            var now = Stopwatch.GetTimestamp();
+            var elapsed = Stopwatch.GetElapsedTime(_lastRefill, now).TotalSeconds;
+            _lastRefill = now;
+            // Reserve once. A negative balance includes earlier workers' reservations.
+            _tokens = Math.Min(_capacity, _tokens + elapsed * _refillBytesPerSecond) - bytes;
+            delayMs = -_tokens * 1000 / _refillBytesPerSecond;
         }
-
-        while (true)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            double missingTokens;
-
-            lock (_lock)
-            {
-                Refill();
-                if (_tokens >= bytes)
-                {
-                    _tokens -= bytes;
-                    return;
-                }
-
-                missingTokens = bytes - _tokens;
-            }
-
-            var delayMs = Math.Max(1, missingTokens / _refillBytesPerSecond * 1000.0);
-            await Task.Delay(TimeSpan.FromMilliseconds(delayMs), cancellationToken);
-        }
-    }
-
-    private void Refill()
-    {
-        var now = DateTimeOffset.UtcNow;
-        var elapsedSeconds = (now - _lastRefill).TotalSeconds;
-        if (elapsedSeconds <= 0)
-        {
-            return;
-        }
-
-        _tokens = Math.Min(_capacity, _tokens + elapsedSeconds * _refillBytesPerSecond);
-        _lastRefill = now;
+        return delayMs <= 0 ? Task.CompletedTask
+            : Task.Delay(TimeSpan.FromMilliseconds(Math.Ceiling(delayMs)), cancellationToken);
     }
 }
 

@@ -59,7 +59,7 @@ public sealed class DownloadEngine
         return job;
     }
 
-    public async Task StartAsync(Guid jobId, long? bandwidthLimitBytesPerSecond = null, CancellationToken cancellationToken = default)
+    public async Task StartAsync(Guid jobId, CancellationToken cancellationToken = default)
     {
         var job = await LoadJobOrThrowAsync(jobId, cancellationToken);
         if (job.State != DownloadState.Running)
@@ -76,7 +76,7 @@ public sealed class DownloadEngine
 
         try
         {
-            await RunJobAsync(job, bandwidthLimitBytesPerSecond, jobCts.Token);
+            await RunJobAsync(job, jobCts.Token);
         }
         catch (OperationCanceledException) when (job.State == DownloadState.Paused)
         {
@@ -125,10 +125,8 @@ public sealed class DownloadEngine
         Publish(job, 0, "Da gui tin hieu pause.");
     }
 
-    public async Task ResumeAsync(Guid jobId, long? bandwidthLimitBytesPerSecond = null, CancellationToken cancellationToken = default)
-    {
-        await StartAsync(jobId, bandwidthLimitBytesPerSecond, cancellationToken);
-    }
+    public Task ResumeAsync(Guid jobId, CancellationToken cancellationToken = default)
+        => StartAsync(jobId, cancellationToken);
 
     public async Task CancelAsync(Guid jobId, CancellationToken cancellationToken = default)
     {
@@ -158,7 +156,7 @@ public sealed class DownloadEngine
     public ChannelReader<DownloadProgressSnapshot> Subscribe(Guid jobId)
         => _progressReporter.Subscribe(jobId);
 
-    private async Task RunJobAsync(DownloadJob job, long? bandwidthLimitBytesPerSecond, CancellationToken cancellationToken)
+    private async Task RunJobAsync(DownloadJob job, CancellationToken cancellationToken)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(job.OutputPath)) ?? ".");
         var speedMeter = new SpeedMeter();
@@ -169,9 +167,7 @@ public sealed class DownloadEngine
             await writer.InitializeAsync(job.TotalBytes, cancellationToken);
 
             await using var threadPool = new ThreadPoolManager(Math.Min(job.RequestedConcurrency, _options.MaxConcurrency));
-            var limiter = bandwidthLimitBytesPerSecond is > 0
-                ? new TokenBucketRateLimiter(bandwidthLimitBytesPerSecond.Value)
-                : null;
+            var jobLimiter = new TokenBucketRateLimiter(DownloadEngineOptions.PerJobBytesPerSecond);
 
             var pendingSegments = new ConcurrentQueue<DownloadSegment>(job.Segments
                 .Where(segment => segment.State != SegmentState.Completed && segment.RemainingBytes > 0));
@@ -185,7 +181,7 @@ public sealed class DownloadEngine
                         Interlocked.Increment(ref activeSegments);
                         try
                         {
-                            await DownloadSegmentWithRetryAsync(job, segment, writer, limiter, speedMeter, () => activeSegments, token);
+                            await DownloadSegmentWithRetryAsync(job, segment, writer, jobLimiter, speedMeter, () => activeSegments, token);
                         }
                         finally
                         {
@@ -215,7 +211,7 @@ public sealed class DownloadEngine
         DownloadJob job,
         DownloadSegment segment,
         ISafeFileWriter writer,
-        TokenBucketRateLimiter? limiter,
+        TokenBucketRateLimiter jobLimiter,
         SpeedMeter speedMeter,
         Func<int> activeSegmentCount,
         CancellationToken cancellationToken)
@@ -227,7 +223,7 @@ public sealed class DownloadEngine
             try
             {
                 segment.MarkRunning();
-                await DownloadSegmentOnceAsync(job, segment, writer, limiter, speedMeter, activeSegmentCount, cancellationToken);
+                await DownloadSegmentOnceAsync(job, segment, writer, jobLimiter, speedMeter, activeSegmentCount, cancellationToken);
                 await _repository.UpdateSegmentAsync(job.Id, segment, cancellationToken);
                 return;
             }
@@ -251,7 +247,7 @@ public sealed class DownloadEngine
         DownloadJob job,
         DownloadSegment segment,
         ISafeFileWriter writer,
-        TokenBucketRateLimiter? limiter,
+        TokenBucketRateLimiter jobLimiter,
         SpeedMeter speedMeter,
         Func<int> activeSegmentCount,
         CancellationToken cancellationToken)
@@ -272,7 +268,6 @@ public sealed class DownloadEngine
         var watchdogTask = WatchSegmentProgressAsync(
             job,
             segment,
-            limiter,
             speedMeter,
             activeSegmentCount,
             segmentCts,
@@ -287,7 +282,7 @@ public sealed class DownloadEngine
         await using var writeStream = new SegmentFileWriteStream(
             writer,
             start,
-            limiter,
+            jobLimiter,
             bytesWritten =>
             {
                 segment.AddProgress(bytesWritten);
@@ -339,7 +334,6 @@ public sealed class DownloadEngine
     private async Task WatchSegmentProgressAsync(
         DownloadJob job,
         DownloadSegment segment,
-        TokenBucketRateLimiter? limiter,
         SpeedMeter speedMeter,
         Func<int> activeSegmentCount,
         CancellationTokenSource segmentCts,
@@ -358,7 +352,7 @@ public sealed class DownloadEngine
                 return;
             }
 
-            if (limiter is not null || _options.MinimumSegmentBytesPerSecond <= 0)
+            if (_options.MinimumSegmentBytesPerSecond <= 0)
             {
                 continue;
             }

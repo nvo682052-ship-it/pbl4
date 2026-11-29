@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
 using Microsoft.AspNetCore.Builder;
@@ -11,15 +10,12 @@ namespace pbl4.Demo;
 public sealed class DemoDownloadServer : IDisposable
 {
     public const int UiPort = 48741;
-    public const int PerRequestBytesPerSecond = 8_000_000;
-    public const int TotalBytesPerSecond = 36_000_000;
     public const string SmallFile = "150MB.bin";
     public const string LargeFile = "2GB.bin";
 
     private readonly IWebHost _host;
     private readonly byte[] _pattern = new byte[256 * 1024];
-    private readonly object _scheduleLock = new();
-    private long _nextServerSend;
+    private readonly object _metricsLock = new();
     private int _activeRequests;
     private int _peakRequests;
 
@@ -45,8 +41,8 @@ public sealed class DemoDownloadServer : IDisposable
 
     public string BaseUrl { get; }
     public static string UiUrl(string file) => $"http://127.0.0.1:{UiPort}/demo/{file}";
-    public int PeakRequests { get { lock (_scheduleLock) return _peakRequests; } }
-    public void ResetPeakRequests() { lock (_scheduleLock) _peakRequests = _activeRequests; }
+    public int PeakRequests { get { lock (_metricsLock) return _peakRequests; } }
+    public void ResetPeakRequests() { lock (_metricsLock) _peakRequests = _activeRequests; }
     public void Dispose() => _host.Dispose();
 
     private async Task SendFileAsync(HttpContext context)
@@ -100,7 +96,7 @@ public sealed class DemoDownloadServer : IDisposable
         response.ContentLength = end - start + 1;
         if (isHead) return;
 
-        lock (_scheduleLock)
+        lock (_metricsLock)
         {
             _activeRequests++;
             _peakRequests = Math.Max(_peakRequests, _activeRequests);
@@ -111,38 +107,19 @@ public sealed class DemoDownloadServer : IDisposable
         }
         finally
         {
-            lock (_scheduleLock) _activeRequests--;
+            lock (_metricsLock) _activeRequests--;
         }
     }
 
     private async Task WriteRangeAsync(HttpContext context, long start, long end)
     {
-        var requestDue = Stopwatch.GetTimestamp();
         for (long offset = start; offset <= end;)
         {
             var index = (int)(offset % _pattern.Length);
             var count = (int)Math.Min(end - offset + 1, _pattern.Length - index);
-            // Wait for this request's bytes before reserving shared capacity. Otherwise
-            // one slow request can reserve a future slot ahead of other ready workers.
-            var requestTicks = count * Stopwatch.Frequency / PerRequestBytesPerSecond;
-            requestDue = Math.Max(requestDue + requestTicks, Stopwatch.GetTimestamp());
-            await WaitUntilAsync(requestDue, context.RequestAborted);
-            long sendAt;
-            lock (_scheduleLock)
-            {
-                var sharedTicks = count * Stopwatch.Frequency / TotalBytesPerSecond;
-                sendAt = Math.Max(Stopwatch.GetTimestamp(), _nextServerSend + sharedTicks);
-                _nextServerSend = sendAt;
-            }
-            await WaitUntilAsync(sendAt, context.RequestAborted);
             await context.Response.Body.WriteAsync(_pattern.AsMemory(index, count), context.RequestAborted);
             offset += count;
         }
     }
 
-    private static Task WaitUntilAsync(long timestamp, CancellationToken cancellationToken)
-    {
-        var delay = Stopwatch.GetElapsedTime(Stopwatch.GetTimestamp(), timestamp);
-        return delay > TimeSpan.Zero ? Task.Delay(delay, cancellationToken) : Task.CompletedTask;
-    }
 }
