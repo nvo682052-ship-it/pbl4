@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Net.Http;
 using System.Net.Sockets;
 using pbl4.Core;
+using pbl4.Demo;
 using pbl4.Networking;
 using pbl4.OSIntegration;
 using pbl4.Persistence;
@@ -12,6 +13,8 @@ public sealed class MainForm : Form
 {
     private static readonly string[] DemoDownloadUrls =
     [
+        DemoDownloadServer.UiUrl(DemoDownloadServer.SmallFile),
+        DemoDownloadServer.UiUrl(DemoDownloadServer.LargeFile),
         "http://speedtest.tele2.net/100MB.zip",
         "http://speedtest.tele2.net/1GB.zip",
         "http://speedtest.tele2.net/10MB.zip",
@@ -31,9 +34,10 @@ public sealed class MainForm : Form
     private readonly IDownloadRepository _repository;
     private readonly ProgressReporter _progressReporter = new();
     private readonly DownloadEngine _engine;
+    private DemoDownloadServer? _demoServer;
 
     private readonly ComboBox _urlTextBox = new() { DropDownStyle = ComboBoxStyle.DropDown, AutoCompleteMode = AutoCompleteMode.SuggestAppend, AutoCompleteSource = AutoCompleteSource.ListItems };
-    private readonly TextBox _outputTextBox = new() { Text = "downloads\\100MB.zip" };
+    private readonly TextBox _outputTextBox = new() { Text = Path.Combine("downloads", DemoDownloadServer.SmallFile) };
     private readonly NumericUpDown _segmentsInput = new() { Minimum = 1, Maximum = 8, Value = 4 };
     private readonly NumericUpDown _limitInput = new() { Minimum = 0, Maximum = 1024 * 1024, Value = 0, Increment = 128 };
     private readonly Label _statusLabel = new() { AutoSize = true, Text = "Engine local: ready" };
@@ -97,6 +101,7 @@ public sealed class MainForm : Form
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
         DisposeSubscriptions();
+        _demoServer?.Dispose();
         base.OnFormClosed(e);
     }
 
@@ -117,12 +122,12 @@ public sealed class MainForm : Form
         inputPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 120));
         root.Controls.Add(inputPanel, 0, 0);
 
-        inputPanel.Controls.Add(CreateLabeledControl("URL", _urlTextBox), 0, 0);
+        inputPanel.Controls.Add(CreateLabeledControl("URL (2 mục đầu là mô phỏng)", _urlTextBox), 0, 0);
         inputPanel.Controls.Add(CreateOutputPathControl(), 1, 0);
         inputPanel.Controls.Add(CreateLabeledControl("Threads", _segmentsInput), 2, 0);
-        inputPanel.Controls.Add(CreateLabeledControl("Limit KB/s", _limitInput), 3, 0);
+        inputPanel.Controls.Add(CreateLabeledControl("Limit KiB/s", _limitInput), 3, 0);
 
-        ConfigureButton(_startButton, "Tai xuong_nhanFix", async () => await StartAsync(), width: 112);
+        ConfigureButton(_startButton, "Tải xuống", async () => await StartAsync(), width: 112);
         _startButton.Dock = DockStyle.Fill;
         _startButton.Height = 34;
         _startButton.Margin = new Padding(8, 28, 4, 8);
@@ -234,6 +239,26 @@ public sealed class MainForm : Form
     {
         _urlTextBox.Items.AddRange(DemoDownloadUrls);
         _urlTextBox.Text = DemoDownloadUrls[0];
+        var suggestedOutput = _outputTextBox.Text;
+        _urlTextBox.SelectionChangeCommitted += (_, _) =>
+        {
+            if (_urlTextBox.SelectedItem is string selected && _outputTextBox.Text == suggestedOutput)
+            {
+                suggestedOutput = Path.Combine("downloads", GuessFileNameFromUrl(selected));
+                _outputTextBox.Text = suggestedOutput;
+            }
+        };
+    }
+
+    private static bool IsDemoUrl(string url) =>
+        url == DemoDownloadServer.UiUrl(DemoDownloadServer.SmallFile) ||
+        url == DemoDownloadServer.UiUrl(DemoDownloadServer.LargeFile);
+
+    private void PrepareDemoServer(string url)
+    {
+        if (!IsDemoUrl(url)) return;
+        _demoServer ??= new DemoDownloadServer(DemoDownloadServer.UiPort);
+        AddLog("Mo phong HTTP Range: 8 MB/s moi yeu cau, 36 MB/s tong.");
     }
 
     private static IDownloadRepository BuildRepository()
@@ -305,6 +330,7 @@ public sealed class MainForm : Form
             }
 
             var outputPath = Path.GetFullPath(rawOutputPath);
+            PrepareDemoServer(url.AbsoluteUri);
             var bandwidthLimit = _limitInput.Value > 0 ? (long?)_limitInput.Value * 1024 : null;
             var job = await _engine.CreateAsync(new pbl4.Core.CreateDownloadRequest(url, outputPath, (int)_segmentsInput.Value, bandwidthLimit));
             var item = ToViewModel(job);
@@ -390,6 +416,15 @@ public sealed class MainForm : Form
     {
         var item = SelectedItem();
         if (item is null) return;
+        try
+        {
+            PrepareDemoServer(item.Url);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, ex.Message, "May chu mo phong", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
+        }
         SubscribeToEvents(item.Id);
         _ = Task.Run(async () => await _engine.ResumeAsync(item.Id));
         item.State = DownloadState.Running.ToString();
