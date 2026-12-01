@@ -60,6 +60,49 @@ public sealed class DownloadEngineIntegrationTests
     }
 
     [Fact]
+    public async Task StartAsync_WhenHttpRequestTimesOut_MarksFailedAfterRetries()
+    {
+        var http = new FakeHttpRangeClient(new byte[16],
+            beforeDownload: (_, _, _) => throw new TaskCanceledException("HTTP timeout"));
+        var repository = new InMemoryDownloadRepository();
+        var engine = new DownloadEngine(http, new SegmentPlanner(), repository, new ProgressReporter(),
+            new DownloadEngineOptions { MaxRetryAttempts = 1, InitialRetryDelay = TimeSpan.Zero });
+        var path = CreateTempOutputPath();
+        try
+        {
+            var job = await engine.CreateAsync(new CreateDownloadRequest(new Uri("https://example.test/slow.bin"), path, 1));
+            await engine.StartAsync(job.Id);
+
+            Assert.Equal(2, http.RequestedRanges.Count);
+            Assert.Equal(DownloadState.Failed, (await repository.FindAsync(job.Id))!.State);
+        }
+        finally
+        {
+            TryDelete(path);
+        }
+    }
+
+    [Fact]
+    public async Task StartAsync_WhenQueueDestinationAppears_PreservesExistingFile()
+    {
+        var engine = CreateEngine(new byte[16], out _, out var repository);
+        var path = CreateTempOutputPath();
+        try
+        {
+            var job = await engine.CreateAsync(new CreateDownloadRequest(new Uri("https://example.test/file.bin"), path));
+            await File.WriteAllTextAsync(path, "existing file");
+            await engine.StartAsync(job.Id, overwrite: false);
+
+            Assert.Equal(DownloadState.Failed, (await repository.FindAsync(job.Id))!.State);
+            Assert.Equal("existing file", await File.ReadAllTextAsync(path));
+        }
+        finally
+        {
+            TryDelete(path);
+        }
+    }
+
+    [Fact]
     public async Task StartAsync_WithExistingSegmentProgress_RequestsOnlyRemainingBytes()
     {
         var content = Enumerable.Range(0, 12).Select(i => (byte)(i + 1)).ToArray();

@@ -61,6 +61,15 @@ pbl4/
 3. Chon **Set as Startup Project**.
 4. Bam **Start**.
 
+### Tải theo hàng đợi và hẹn giờ
+
+1. Bấm **Tải theo hàng đợi** cạnh **Tải xuống**. Dán các URL HTTP/HTTPS theo thứ tự muốn tải, mỗi dòng một link.
+2. Chọn thư mục lưu, số worker cho **mỗi tệp** và **Bắt đầu sau (phút)**. Nhập `0` để bắt đầu ngay khi đến lượt. Hàng đợi dùng mức **Limit KiB/s** đang chọn ở cửa sổ chính.
+3. Bấm **Thêm vào hàng đợi**. Các tệp xuất hiện trong bảng chính. Đến giờ, ứng dụng tải lần lượt theo thứ tự đã nhập. Với ba link A, B, C, ứng dụng tải xong A rồi bắt đầu B, sau đó đến C. Thời gian hẹn chỉ áp dụng một lần cho cả nhóm.
+4. **Tạm dừng** tệp đang chạy sẽ giữ lượt của tệp đó. **Tiếp tục** để tải phần còn lại hoặc **Hủy** để chuyển sang tệp kế tiếp. Có thể hủy riêng một tệp đang đợi. Nếu một link lỗi, lý do xuất hiện trong bảng và nhật ký, rồi hàng đợi tiếp tục.
+
+Hãy giữ ứng dụng mở trong lúc chờ lịch. Danh sách chờ và lịch chạy chỉ tồn tại trong phiên hiện tại. Các nhóm thêm sau nối vào cuối hàng đợi. Nếu trùng tên trong thư mục lưu, ứng dụng thêm hậu tố như ` (2)` trước phần mở rộng.
+
 ## Chay bang PowerShell
 
 ```powershell

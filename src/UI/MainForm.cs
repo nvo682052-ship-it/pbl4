@@ -9,7 +9,7 @@ using pbl4.Persistence;
 
 namespace pbl4.UI;
 
-public sealed class MainForm : Form
+public sealed partial class MainForm : Form
 {
     private static readonly string[] DemoDownloadUrls =
     [
@@ -44,6 +44,7 @@ public sealed class MainForm : Form
     private readonly DataGridView _grid = new BufferedDataGridView { Dock = DockStyle.Fill, AutoGenerateColumns = false, ReadOnly = true, AllowUserToAddRows = false };
     private readonly ListBox _logListBox = new() { Dock = DockStyle.Fill, Font = new Font("Consolas", 9) };
     private readonly Button _startButton = new();
+    private readonly Button _queueButton = new() { Enabled = false };
     private readonly Button _pauseButton = new();
     private readonly Button _resumeButton = new();
     private readonly Button _cancelButton = new();
@@ -84,6 +85,7 @@ public sealed class MainForm : Form
         {
             await _repository.InitializeAsync();
             await RefreshAsync();
+            _queueButton.Enabled = true;
         }
         catch (Exception ex)
         {
@@ -100,6 +102,9 @@ public sealed class MainForm : Form
 
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
+        _closing = true;
+        _queueTimer.Dispose();
+        _queueRun?.Cancel();
         DisposeSubscriptions();
         _demoServer?.Dispose();
         base.OnFormClosed(e);
@@ -114,12 +119,13 @@ public sealed class MainForm : Form
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 170));
         Controls.Add(root);
 
-        var inputPanel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 5 };
+        var inputPanel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 6 };
         inputPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 35));
         inputPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 35));
         inputPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 110));
         inputPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 130));
         inputPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 120));
+        inputPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 140));
         root.Controls.Add(inputPanel, 0, 0);
 
         inputPanel.Controls.Add(CreateLabeledControl("URL (2 mục đầu là mô phỏng)", _urlTextBox), 0, 0);
@@ -132,12 +138,18 @@ public sealed class MainForm : Form
         _startButton.Height = 34;
         _startButton.Margin = new Padding(8, 28, 4, 8);
         inputPanel.Controls.Add(_startButton, 4, 0);
+        _queueButton.Text = "Tải theo hàng đợi";
+        _queueButton.Dock = DockStyle.Fill;
+        _queueButton.Margin = _startButton.Margin;
+        _queueButton.Click += (_, _) => ShowQueueDialog();
+        inputPanel.Controls.Add(_queueButton, 5, 0);
+        _queueTimer.Tick += async (_, _) => await RunNextQueuedFileAsync();
 
         var commandPanel = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.LeftToRight };
         root.Controls.Add(commandPanel, 0, 1);
-        ConfigureButton(_pauseButton, "Tam dung", async () => await PauseSelectedAsync());
-        ConfigureButton(_resumeButton, "Tiep tuc", async () => await ResumeSelectedAsync());
-        ConfigureButton(_cancelButton, "Huy", async () => await CancelSelectedAsync());
+        ConfigureButton(_pauseButton, "Tạm dừng", async () => await PauseSelectedAsync());
+        ConfigureButton(_resumeButton, "Tiếp tục", async () => await ResumeSelectedAsync());
+        ConfigureButton(_cancelButton, "Hủy", async () => await CancelSelectedAsync());
         commandPanel.Controls.Add(_pauseButton);
         commandPanel.Controls.Add(_resumeButton);
         commandPanel.Controls.Add(_cancelButton);
@@ -314,6 +326,7 @@ public sealed class MainForm : Form
 
     private async Task StartAsync()
     {
+        string? startingPath = null;
         try
         {
             if (!Uri.TryCreate(_urlTextBox.Text.Trim(), UriKind.Absolute, out var url))
@@ -330,6 +343,14 @@ public sealed class MainForm : Form
             }
 
             var outputPath = Path.GetFullPath(rawOutputPath);
+            if (_fileQueue.Any(entry => PathsOverlap(outputPath, entry.Item.OutputPath)) ||
+                _startingPaths.Any(path => PathsOverlap(outputPath, path)))
+            {
+                MessageBox.Show(this, "Đường dẫn này đã được dành cho một lượt tải. Hãy chọn tên khác.", "pbl4");
+                return;
+            }
+            startingPath = outputPath;
+            _startingPaths.Add(outputPath);
             PrepareDemoServer(url.AbsoluteUri);
             var bandwidthLimit = _limitInput.Value > 0 ? (long?)_limitInput.Value * 1024 : null;
             var job = await _engine.CreateAsync(new pbl4.Core.CreateDownloadRequest(url, outputPath, (int)_segmentsInput.Value, bandwidthLimit));
@@ -358,6 +379,10 @@ public sealed class MainForm : Form
             var message = BuildStartErrorMessage(ex);
             AddLog($"Start failed: {message}");
             MessageBox.Show(this, message, "pbl4", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        finally
+        {
+            if (startingPath is not null) _startingPaths.Remove(startingPath);
         }
     }
 
@@ -406,6 +431,13 @@ public sealed class MainForm : Form
     {
         var item = SelectedItem();
         if (item is null) return;
+        if (_queueRun is not null && _fileQueue[0].Item == item)
+        {
+            _fileQueue[0].PauseRequested = true;
+            _queueRun.Cancel();
+            UpdateCommandButtons();
+            return;
+        }
         await _engine.PauseAsync(item.Id);
         item.State = DownloadState.Paused.ToString();
         UpdateCommandButtons();
@@ -416,6 +448,22 @@ public sealed class MainForm : Form
     {
         var item = SelectedItem();
         if (item is null) return;
+        var queued = _fileQueue.Find(entry => entry.Item == item);
+        if (queued is null && _failedQueueFiles.Remove(item.Id, out queued))
+        {
+            queued.CancelRequested = false;
+            item.FinishedAt = null;
+            _fileQueue.Add(queued);
+            _queueTimer.Start();
+        }
+        if (queued is not null)
+        {
+            queued.PauseRequested = false;
+            item.State = WaitingState;
+            item.Message = "Đang chờ đến lượt.";
+            UpdateCommandButtons();
+            return;
+        }
         try
         {
             PrepareDemoServer(item.Url);
@@ -436,7 +484,25 @@ public sealed class MainForm : Form
     {
         var item = SelectedItem();
         if (item is null) return;
+        var queued = _fileQueue.Find(entry => entry.Item == item);
+        if (queued is not null)
+        {
+            queued.CancelRequested = true;
+            if (_fileQueue[0] == queued && _queueRun is not null)
+            {
+                _queueRun.Cancel();
+            }
+            else
+            {
+                if (queued.Created) await _engine.CancelAsync(item.Id);
+                MarkQueueItemCanceled(item);
+                _fileQueue.Remove(queued);
+            }
+            UpdateCommandButtons();
+            return;
+        }
         await _engine.CancelAsync(item.Id);
+        _failedQueueFiles.Remove(item.Id);
         item.State = DownloadState.Canceled.ToString();
         UpdateCommandButtons();
         AddLog($"Cancel requested: {item.Id}");
@@ -455,11 +521,13 @@ public sealed class MainForm : Form
         var cts = new CancellationTokenSource();
         _eventSubscriptions[jobId] = cts;
 
-        _ = Task.Run(async () =>
+        var reader = _engine.Subscribe(jobId);
+        _ = ReadEventsAsync();
+
+        async Task ReadEventsAsync()
         {
             try
             {
-                var reader = _engine.Subscribe(jobId);
                 await foreach (var progress in reader.ReadAllAsync(cts.Token))
                 {
                     if (!ShouldUpdateUi(progress))
@@ -467,17 +535,12 @@ public sealed class MainForm : Form
                         continue;
                     }
 
-                    BeginInvoke(() =>
+                    if (!_closing && _downloadById.TryGetValue(progress.JobId, out var item))
                     {
-                        if (!_downloadById.TryGetValue(progress.JobId, out var item))
-                        {
-                            return;
-                        }
-
                         item.ApplyProgress(progress);
                         UpdateCommandButtons();
                         AddProgressLog(progress);
-                    });
+                    }
 
                     if (progress.State is DownloadState.Completed or DownloadState.Failed or DownloadState.Canceled)
                     {
@@ -495,7 +558,7 @@ public sealed class MainForm : Form
                 _lastUiProgressAt.Remove(jobId);
                 cts.Dispose();
             }
-        });
+        }
     }
 
     private static DownloadItemViewModel ToViewModel(DownloadJob job)
@@ -596,6 +659,15 @@ public sealed class MainForm : Form
     {
         var item = SelectedItem();
         var state = item?.State;
+        var queued = _fileQueue.Find(entry => entry.Item == item);
+        if (queued is not null)
+        {
+            var executing = _queueRun is not null && queued == _fileQueue[0];
+            _pauseButton.Enabled = executing && state == "Running" && !queued.PauseRequested && !queued.CancelRequested;
+            _resumeButton.Enabled = !executing && state == "Paused" && !queued.CancelRequested;
+            _cancelButton.Enabled = !queued.CancelRequested && state is not ("Completed" or "Failed");
+            return;
+        }
         _pauseButton.Enabled = state == DownloadState.Running.ToString();
         _resumeButton.Enabled = state is "Paused" or "Failed";
         _cancelButton.Enabled = state is "Pending" or "Running" or "Paused" or "Failed";
@@ -615,10 +687,9 @@ public sealed class MainForm : Form
 
     private void DisposeSubscriptions()
     {
-        foreach (var cts in _eventSubscriptions.Values)
+        foreach (var cts in _eventSubscriptions.Values.ToArray())
         {
             cts.Cancel();
-            cts.Dispose();
         }
 
         _eventSubscriptions.Clear();
