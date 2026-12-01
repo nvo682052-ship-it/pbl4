@@ -2,6 +2,10 @@ namespace pbl4.Core;
 
 public sealed class DownloadEngineOptions
 {
+    // Decimal bytes per second; the job budget is shared by all its requests.
+    public const long PerRequestBytesPerSecond = 8_000_000;
+    public const long PerJobBytesPerSecond = 36_000_000;
+
     public int DefaultConcurrency { get; init; } = 4;
 
     public int MaxConcurrency { get; init; } = 8;

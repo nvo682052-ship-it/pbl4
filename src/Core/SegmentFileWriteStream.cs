@@ -5,7 +5,8 @@ namespace pbl4.Core;
 internal sealed class SegmentFileWriteStream : Stream
 {
     private readonly ISafeFileWriter _writer;
-    private readonly TokenBucketRateLimiter? _limiter;
+    private readonly TokenBucketRateLimiter _jobLimiter;
+    private readonly TokenBucketRateLimiter _requestLimiter = new(DownloadEngineOptions.PerRequestBytesPerSecond);
     private readonly Action<int> _onBytesWritten;
     private readonly CancellationToken _cancellationToken;
     private long _offset;
@@ -13,13 +14,13 @@ internal sealed class SegmentFileWriteStream : Stream
     public SegmentFileWriteStream(
         ISafeFileWriter writer,
         long startOffset,
-        TokenBucketRateLimiter? limiter,
+        TokenBucketRateLimiter jobLimiter,
         Action<int> onBytesWritten,
         CancellationToken cancellationToken)
     {
         _writer = writer;
         _offset = startOffset;
-        _limiter = limiter;
+        _jobLimiter = jobLimiter;
         _onBytesWritten = onBytesWritten;
         _cancellationToken = cancellationToken;
     }
@@ -60,11 +61,13 @@ internal sealed class SegmentFileWriteStream : Stream
     public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
     {
         var linkedToken = cancellationToken.CanBeCanceled ? cancellationToken : _cancellationToken;
-        if (_limiter is not null)
-        {
-            await _limiter.WaitAsync(buffer.Length, linkedToken);
-        }
+        // HttpRangeClient awaits this write before reading the next block.
+        // Wait for both budgets concurrently so their delays do not add up.
+        await Task.WhenAll(
+            _requestLimiter.WaitAsync(buffer.Length, linkedToken),
+            _jobLimiter.WaitAsync(buffer.Length, linkedToken));
 
+        linkedToken.ThrowIfCancellationRequested();
         await _writer.WriteAsync(_offset, buffer, linkedToken);
         _offset += buffer.Length;
         _onBytesWritten(buffer.Length);

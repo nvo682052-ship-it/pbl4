@@ -64,7 +64,7 @@ pbl4/
 ### Tải theo hàng đợi và hẹn giờ
 
 1. Bấm **Tải theo hàng đợi** cạnh **Tải xuống**. Dán các URL HTTP/HTTPS theo thứ tự muốn tải, mỗi dòng một link.
-2. Chọn thư mục lưu, số worker cho **mỗi tệp** và **Bắt đầu sau (phút)**. Nhập `0` để bắt đầu ngay khi đến lượt. Hàng đợi dùng mức **Limit KiB/s** đang chọn ở cửa sổ chính.
+2. Chọn thư mục lưu, số worker cho **mỗi tệp** và thời gian **Bắt đầu sau** theo phút và giây. Nhập `0` để bắt đầu ngay khi đến lượt. Bảng chính đếm ngược từng giây đến giờ tải.
 3. Bấm **Thêm vào hàng đợi**. Các tệp xuất hiện trong bảng chính. Đến giờ, ứng dụng tải lần lượt theo thứ tự đã nhập. Với ba link A, B, C, ứng dụng tải xong A rồi bắt đầu B, sau đó đến C. Thời gian hẹn chỉ áp dụng một lần cho cả nhóm.
 4. **Tạm dừng** tệp đang chạy sẽ giữ lượt của tệp đó. **Tiếp tục** để tải phần còn lại hoặc **Hủy** để chuyển sang tệp kế tiếp. Có thể hủy riêng một tệp đang đợi. Nếu một link lỗi, lý do xuất hiện trong bảng và nhật ký, rồi hàng đợi tiếp tục.
 
@@ -107,11 +107,13 @@ $env:PBL4_SQLSERVER_CONNECTION_STRING="Server=DESKTOP-K647TQ4;Database=pbl4_down
 
 ## Benchmark
 
-### Mô phỏng tải 150 MB và 2 GB trên cùng máy
+### Trần tải tự động cho mọi URL
 
-Trong WinForms, hai URL đầu tiên (đường dẫn `/demo/150MB.bin` và `/demo/2GB.bin`) dùng máy chủ HTTP thử nghiệm ngay trên máy. Chọn một URL, đặt `Limit KiB/s = 0`, lần lượt chọn `Threads = 1, 4, 8` và bấm **Tải xuống**. Chờ lượt trước hoàn thành rồi mới bắt đầu lượt sau. Dùng tên file đầu ra khác nhau nếu muốn giữ từng bản. Máy chủ tự khởi động khi dùng URL mô phỏng và dùng cổng loopback 48741 để có thể tiếp tục tải sau khi mở lại ứng dụng.
+Dán URL tải trực tiếp (HTTP/HTTPS) hoặc chọn một trong hai tệp mẫu 150 MB và 2 GB. Chọn `Threads` và bấm **Tải xuống**. Để so sánh, chạy lần lượt 1, 4 và 8 worker với cùng URL hỗ trợ HTTP Range, chờ mỗi lượt hoàn thành rồi bắt đầu lượt tiếp theo.
 
-Nguồn này gửi dữ liệu thật qua HTTP Range. Mỗi yêu cầu được cấp tối đa **8 MB/s**, mọi yêu cầu chia sẻ **36 MB/s** trên cùng máy chủ (1 MB = 1.000.000 byte). Các mức trần lý thuyết với 1, 4, 8 worker lần lượt là 8, 32 và 36 MB/s. Thời gian hoàn thành được đo trên máy chạy. URL Internet sử dụng tốc độ thực của nguồn tải.
+Engine dùng một token bucket **8 MB/s cho từng yêu cầu** và một token bucket **36 MB/s dùng chung cho cả lượt tải** (1 MB = 1.000.000 byte). Mỗi khối dữ liệu nhận được phải có đủ ngân sách từ cả hai bộ giới hạn trước khi ghi xuống tệp và đọc khối tiếp theo. Quy tắc này áp dụng cả khi tiếp tục tải hay thử lại một đoạn. Với 1, 4 và 8 worker, trần lý thuyết lần lượt là **8, 32 và 36 MB/s**. Tốc độ trung bình thực tế có thể thấp hơn tùy nguồn tải, đường truyền và thời gian xử lý.
+
+Hai URL mẫu dùng máy chủ HTTP cục bộ để cấp dữ liệu và quan sát số yêu cầu đồng thời. Trên nhánh này, máy chủ mẫu gửi dữ liệu theo tốc độ người nhận có thể đọc. Bộ giới hạn nằm ở phía ứng dụng cho cả nguồn cục bộ lẫn URL Internet.
 
 Chạy benchmark từ thư mục dự án để đo tự động cả ba cấu hình. Cần .NET 8 và ASP.NET Core Runtime 8 (đi kèm .NET 8 SDK).
 
@@ -120,9 +122,9 @@ Chạy benchmark từ thư mục dự án để đo tự động cả ba cấu h
 .\scripts\benchmark.ps1 -DemoSize 2GB
 ```
 
-Mỗi lệnh chạy một lượt cho từng cấu hình và ghi CSV, biểu đồ vào `benchmark-results/demo-150MB` hoặc `benchmark-results/demo-2GB`. Đồng hồ bắt đầu ngay trước khi engine kiểm tra URL và dừng sau khi tải và ghi tệp hoàn tất. CSV lưu thời gian, tốc độ trung bình, hai giới hạn và số yêu cầu HTTP đồng thời cao nhất mà máy chủ quan sát được (`peak_http_requests`).
+Mỗi lệnh chạy một lượt cho từng cấu hình và ghi CSV, biểu đồ vào `benchmark-results/turn-2/demo-150MB` hoặc `benchmark-results/turn-2/demo-2GB`. Đồng hồ bắt đầu ngay trước khi engine kiểm tra URL và dừng sau khi tải và ghi tệp hoàn tất. CSV lưu thời gian, tốc độ trung bình và hai giới hạn. Với nguồn mẫu, cột `peak_http_requests` còn ghi số yêu cầu HTTP đồng thời cao nhất mà máy chủ quan sát được.
 
-Khi viết báo cáo, dùng các dòng `Completed` và ghi rõ **mô phỏng trên localhost**. Một lượt benchmark 2 GB lưu ba tệp đầu ra, tổng khoảng 6 GB. Dùng `-OutputDir` riêng cho từng lần đo nếu muốn giữ toàn bộ kết quả.
+Khi viết báo cáo, dùng các dòng `Completed`, ghi rõ nguồn (localhost hoặc URL thực) và **giới hạn tại ứng dụng** (`limit_applied_by=client` trong CSV). Một lượt benchmark 2 GB lưu ba tệp đầu ra, tổng khoảng 6 GB. Dùng `-OutputDir` riêng cho từng lần đo nếu muốn giữ toàn bộ kết quả.
 
 ### Benchmark với URL tự chọn
 
@@ -135,8 +137,8 @@ Benchmark so sanh 1, 4 va 8 worker. Khi co nhieu hon 1 worker, engine chia file 
 Ket qua xuat ra:
 
 ```text
-benchmark-results/benchmark.csv
-benchmark-results/benchmark-chart.html
+benchmark-results/turn-2/url/benchmark.csv
+benchmark-results/turn-2/url/benchmark-chart.html
 ```
 
 ## Test

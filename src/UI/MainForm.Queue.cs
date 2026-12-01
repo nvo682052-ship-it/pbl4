@@ -12,11 +12,10 @@ public sealed partial class MainForm
     private CancellationTokenSource? _queueRun;
     private bool _closing;
 
-    private sealed class QueuedFile(DownloadItemViewModel item, int workers, long? limit, DateTimeOffset startAt)
+    private sealed class QueuedFile(DownloadItemViewModel item, int workers, DateTimeOffset startAt)
     {
         public DownloadItemViewModel Item { get; set; } = item;
         public int Workers { get; } = workers;
-        public long? Limit { get; } = limit;
         public DateTimeOffset StartAt { get; } = startAt;
         public bool Created { get; set; }
         public bool PauseRequested { get; set; }
@@ -28,11 +27,10 @@ public sealed partial class MainForm
         var folder = Path.GetDirectoryName(_outputTextBox.Text.Trim());
         using var dialog = new QueueDownloadDialog(string.IsNullOrWhiteSpace(folder) ? "downloads" : folder, (int)_segmentsInput.Value);
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
-        long? limit = _limitInput.Value == 0 ? null : (long)_limitInput.Value * 1024;
-        AddQueuedFiles(dialog.Urls, dialog.OutputFolder, dialog.WorkerCount, limit, dialog.Delay);
+        AddQueuedFiles(dialog.Urls, dialog.OutputFolder, dialog.WorkerCount, dialog.Delay);
     }
 
-    private void AddQueuedFiles(IReadOnlyList<Uri> urls, string folder, int workers, long? limit, TimeSpan delay)
+    private void AddQueuedFiles(IReadOnlyList<Uri> urls, string folder, int workers, TimeSpan delay)
     {
         var startAt = DateTimeOffset.Now + delay;
         // Reserve both the final name and the .part name for each item in the batch.
@@ -53,15 +51,21 @@ public sealed partial class MainForm
             {
                 Id = Guid.NewGuid(), Url = url.AbsoluteUri, OutputPath = path,
                 State = delay > TimeSpan.Zero ? "Hẹn giờ" : WaitingState,
-                Message = delay > TimeSpan.Zero ? $"Bắt đầu từ {startAt:dd/MM HH:mm:ss}" : "Đang chờ đến lượt."
+                Message = delay > TimeSpan.Zero ? FormatCountdown(delay) : "Đang chờ đến lượt."
             };
-            _fileQueue.Add(new QueuedFile(item, workers, limit, startAt));
+            _fileQueue.Add(new QueuedFile(item, workers, startAt));
             AddDownloadItem(item, insertAtTop: false);
         }
         _bindingSource.Position = firstIndex;
         AddLog($"Đã xếp {urls.Count} link vào hàng đợi. Bắt đầu từ {startAt:HH:mm:ss}, {workers} worker/tệp.");
         _queueTimer.Start();
         UpdateCommandButtons();
+    }
+
+    private static string FormatCountdown(TimeSpan remaining)
+    {
+        var time = TimeSpan.FromSeconds(Math.Ceiling(remaining.TotalSeconds));
+        return $"Còn {(int)time.TotalHours:00}:{time.Minutes:00}:{time.Seconds:00}";
     }
 
     private static bool PathsOverlap(string first, string second) =>
@@ -100,7 +104,12 @@ public sealed partial class MainForm
         var now = DateTimeOffset.Now;
         foreach (var waiting in _fileQueue)
         {
-            if (waiting.Item.State == "Hẹn giờ" && waiting.StartAt <= now)
+            if (waiting.Item.State != "Hẹn giờ") continue;
+            if (waiting.StartAt > now)
+            {
+                waiting.Item.Message = FormatCountdown(waiting.StartAt - now);
+            }
+            else
             {
                 waiting.Item.State = WaitingState;
                 waiting.Item.Message = "Đang chờ đến lượt.";
@@ -120,9 +129,10 @@ public sealed partial class MainForm
                 if (Path.Exists(placeholder.OutputPath) || Path.Exists(placeholder.OutputPath + ".part"))
                     throw new IOException("Tên tệp đã được sử dụng trong lúc chờ tải.");
                 PrepareDemoServer(placeholder.Url);
-                var request = new CreateDownloadRequest(new Uri(placeholder.Url), placeholder.OutputPath, entry.Workers, entry.Limit);
+                var request = new CreateDownloadRequest(new Uri(placeholder.Url), placeholder.OutputPath, entry.Workers);
                 var job = await _engine.CreateAsync(request, run.Token);
                 if (_closing) return;
+                LogDownloadLimit(job);
                 var row = ToViewModel(job);
                 _downloadById.Remove(placeholder.Id);
                 _downloadById.Add(row.Id, row);
@@ -138,7 +148,7 @@ public sealed partial class MainForm
                 SubscribeToEvents(item.Id);
                 UpdateCommandButtons();
                 AddLog($"Đến lượt tải {Path.GetFileName(item.OutputPath)}.");
-                await Task.Run(() => _engine.StartAsync(item.Id, entry.Limit, run.Token, overwrite: false));
+                await Task.Run(() => _engine.StartAsync(item.Id, run.Token, overwrite: false));
             }
             if (_closing) return;
             var saved = await _engine.FindAsync(item.Id) ?? throw new IOException("Không tìm thấy tác vụ tải.");

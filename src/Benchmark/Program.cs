@@ -16,11 +16,10 @@ if (args.Length == 0 || (demoMode && (args.Length < 2 || args[1] is not ("150MB"
 CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
 using var server = demoMode ? new DemoDownloadServer() : null;
 var url = demoMode ? new Uri($"{server!.BaseUrl}/demo/{args[1]}.bin") : new Uri(args[0]);
-var outputDir = demoMode
-    ? args.ElementAtOrDefault(2) ?? Path.Combine("benchmark-results", "demo-" + args[1])
-    : args.ElementAtOrDefault(1) ?? "benchmark-results";
-if (demoMode)
-    Console.WriteLine("Controlled local HTTP source: 8 MB/s per request, 36 MB/s total (decimal MB).");
+var outputDir = args.ElementAtOrDefault(demoMode ? 2 : 1)
+    ?? Path.Combine("benchmark-results", "turn-2", demoMode ? "demo-" + args[1] : "url");
+var limits = $"App limit: {DownloadEngineOptions.PerRequestBytesPerSecond / 1_000_000} MB/s per request, {DownloadEngineOptions.PerJobBytesPerSecond / 1_000_000} MB/s per download.";
+Console.WriteLine(limits);
 Directory.CreateDirectory(outputDir);
 Directory.CreateDirectory(Path.Combine(outputDir, "downloads"));
 
@@ -63,7 +62,7 @@ foreach (var workerCount in workerCounts)
 }
 
 await File.WriteAllLinesAsync(csvPath, BuildCsv(rows));
-await File.WriteAllTextAsync(chartPath, BuildChartHtml(url.ToString(), rows));
+await File.WriteAllTextAsync(chartPath, BuildChartHtml(url.ToString(), rows, limits));
 
 Console.WriteLine($"CSV: {Path.GetFullPath(csvPath)}");
 Console.WriteLine($"Chart: {Path.GetFullPath(chartPath)}");
@@ -79,7 +78,7 @@ static void DeleteIfExists(string path)
 
 static IEnumerable<string> BuildCsv(IEnumerable<BenchmarkRow> rows)
 {
-    yield return "timestamp,url,worker_count,state,total_bytes,elapsed_seconds,avg_speed_bytes_per_second,output_path,source,per_request_bytes_per_second,total_limit_bytes_per_second,peak_http_requests";
+    yield return "timestamp,url,worker_count,state,total_bytes,elapsed_seconds,avg_speed_bytes_per_second,output_path,source,per_request_bytes_per_second,total_limit_bytes_per_second,peak_http_requests,limit_applied_by";
     foreach (var row in rows)
     {
         yield return string.Join(",", [
@@ -92,9 +91,10 @@ static IEnumerable<string> BuildCsv(IEnumerable<BenchmarkRow> rows)
             row.AvgSpeedBytesPerSecond?.ToString("F2") ?? "",
             Escape(row.OutputPath),
             row.PeakRequests.HasValue ? "controlled_local" : "url",
-            row.PeakRequests.HasValue ? DemoDownloadServer.PerRequestBytesPerSecond.ToString() : "",
-            row.PeakRequests.HasValue ? DemoDownloadServer.TotalBytesPerSecond.ToString() : "",
-            row.PeakRequests?.ToString() ?? ""
+            DownloadEngineOptions.PerRequestBytesPerSecond.ToString(),
+            DownloadEngineOptions.PerJobBytesPerSecond.ToString(),
+            row.PeakRequests?.ToString() ?? "",
+            "client"
         ]);
     }
 }
@@ -102,7 +102,7 @@ static IEnumerable<string> BuildCsv(IEnumerable<BenchmarkRow> rows)
 static string Escape(string value)
     => "\"" + value.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
 
-static string BuildChartHtml(string url, IReadOnlyList<BenchmarkRow> rows)
+static string BuildChartHtml(string url, IReadOnlyList<BenchmarkRow> rows, string limits)
 {
     var completed = rows.Where(row => row.AvgSpeedBytesPerSecond.HasValue).ToArray();
     var maxTime = completed.Select(row => row.ElapsedSeconds).DefaultIfEmpty(1).Max();
@@ -127,7 +127,7 @@ static string BuildChartHtml(string url, IReadOnlyList<BenchmarkRow> rows)
     <body style="font-family: Segoe UI, Arial, sans-serif; margin: 32px">
       <h1>pbl4 Local Benchmark</h1>
       <p>URL: {{System.Net.WebUtility.HtmlEncode(url)}}</p>
-      {{(rows.Any(r => r.PeakRequests.HasValue) ? "<p>Mo phong cuc bo: 8 MB/s moi yeu cau, 36 MB/s tong.</p>" : "")}}
+      <p>{{limits}}</p>
       <table>
         <thead><tr><th>Worker</th><th>Trạng thái</th><th>Thời gian (s)</th><th>Tốc độ TB (MB/s)</th><th>Yêu cầu đồng thời cao nhất</th></tr></thead>
         <tbody>{{table}}</tbody>

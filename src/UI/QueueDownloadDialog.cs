@@ -6,11 +6,12 @@ internal sealed class QueueDownloadDialog : Form
     private readonly TextBox _folder = new() { Dock = DockStyle.Fill };
     private readonly NumericUpDown _workers = new() { Minimum = 1, Maximum = 8, Width = 64 };
     private readonly NumericUpDown _minutes = new() { Minimum = 0, Maximum = 10080, Width = 80 };
+    private readonly NumericUpDown _seconds = new() { Minimum = 0, Maximum = 59, Width = 55 };
 
     public IReadOnlyList<Uri> Urls { get; private set; } = [];
     public string OutputFolder => Path.GetFullPath(_folder.Text.Trim());
     public int WorkerCount => (int)_workers.Value;
-    public TimeSpan Delay => TimeSpan.FromMinutes((int)_minutes.Value);
+    public TimeSpan Delay => TimeSpan.FromMinutes((int)_minutes.Value) + TimeSpan.FromSeconds((int)_seconds.Value);
 
     public QueueDownloadDialog(string folder, int workers)
     {
@@ -47,10 +48,13 @@ internal sealed class QueueDownloadDialog : Form
         var options = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
         options.Controls.Add(new Label { Text = "Worker mỗi tệp", AutoSize = true, Anchor = AnchorStyles.Left });
         options.Controls.Add(_workers);
-        options.Controls.Add(new Label { Text = "Bắt đầu sau (phút)", AutoSize = true, Anchor = AnchorStyles.Left });
+        options.Controls.Add(new Label { Text = "Bắt đầu sau", AutoSize = true, Anchor = AnchorStyles.Left });
         options.Controls.Add(_minutes);
+        options.Controls.Add(new Label { Text = "phút", AutoSize = true, Anchor = AnchorStyles.Left });
+        options.Controls.Add(_seconds);
+        options.Controls.Add(new Label { Text = "giây", AutoSize = true, Anchor = AnchorStyles.Left });
         layout.Controls.Add(options, 0, 4);
-        layout.Controls.Add(new Label { Text = "0 phút để tải ngay. Giữ ứng dụng mở để chạy hàng đợi.", AutoSize = true }, 0, 5);
+        layout.Controls.Add(new Label { Text = "Đặt cả hai ô bằng 0 để tải ngay khi đến lượt. Giữ ứng dụng mở để chạy hàng đợi.", AutoSize = true }, 0, 5);
         var actions = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft };
         var submit = new Button { Text = "Thêm vào hàng đợi", AutoSize = true };
         submit.Click += (_, _) => Submit();

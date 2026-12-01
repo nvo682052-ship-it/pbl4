@@ -28,8 +28,13 @@ public sealed class DownloadItemViewModel : INotifyPropertyChanged
     public string State
     {
         get => _state;
-        set => SetField(ref _state, value);
+        set
+        {
+            if (SetField(ref _state, value)) OnPropertyChanged(nameof(StateText));
+        }
     }
+
+    public string StateText => State == "Hẹn giờ" ? Message : State;
 
     public double ProgressPercent
     {
@@ -88,7 +93,10 @@ public sealed class DownloadItemViewModel : INotifyPropertyChanged
     public string Message
     {
         get => _message;
-        set => SetField(ref _message, value);
+        set
+        {
+            if (SetField(ref _message, value) && State == "Hẹn giờ") OnPropertyChanged(nameof(StateText));
+        }
     }
 
     public string DownloadedText => $"{FormatBytes(DownloadedBytes)} / {FormatBytes(TotalBytes)}";
