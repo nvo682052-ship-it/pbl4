@@ -1,17 +1,26 @@
 using System.Diagnostics;
+using System.Globalization;
 using pbl4.Core;
+using pbl4.Demo;
 using pbl4.Networking;
 using pbl4.OSIntegration;
 using pbl4.Persistence;
 
-if (args.Length == 0)
+var demoMode = args.FirstOrDefault() == "--demo";
+if (args.Length == 0 || (demoMode && (args.Length < 2 || args[1] is not ("150MB" or "2GB"))))
 {
-    Console.WriteLine("Usage: dotnet run --project src/Benchmark -- <url> [outputDir]");
+    Console.Error.WriteLine("Usage: benchmark <url> [outputDir] | benchmark --demo <150MB|2GB> [outputDir]");
     return 1;
 }
 
-var url = new Uri(args[0]);
-var outputDir = args.Length >= 2 ? args[1] : "benchmark-results";
+CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+using var server = demoMode ? new DemoDownloadServer() : null;
+var url = demoMode ? new Uri($"{server!.BaseUrl}/demo/{args[1]}.bin") : new Uri(args[0]);
+var outputDir = demoMode
+    ? args.ElementAtOrDefault(2) ?? Path.Combine("benchmark-results", "demo-" + args[1])
+    : args.ElementAtOrDefault(1) ?? "benchmark-results";
+if (demoMode)
+    Console.WriteLine("Controlled local HTTP source: 8 MB/s per request, 36 MB/s total (decimal MB).");
 Directory.CreateDirectory(outputDir);
 Directory.CreateDirectory(Path.Combine(outputDir, "downloads"));
 
@@ -26,8 +35,9 @@ foreach (var workerCount in workerCounts)
     var repository = new SqliteDownloadRepository(dbPath);
     await repository.InitializeAsync();
     var progressReporter = new ProgressReporter();
+    using var client = new HttpRangeClient(new HttpRangeClientOptions { BufferSize = 1024 * 1024 });
     var engine = new DownloadEngine(
-        new HttpRangeClient(new HttpRangeClientOptions { BufferSize = 1024 * 1024 }),
+        client,
         new SegmentPlanner(),
         repository,
         progressReporter,
@@ -38,6 +48,7 @@ foreach (var workerCount in workerCounts)
     DeleteIfExists(outputPath + ".part");
 
     Console.WriteLine($"Benchmark {workerCount} worker(s): {url}");
+    server?.ResetPeakRequests();
     var stopwatch = Stopwatch.StartNew();
     var job = await engine.CreateAsync(new CreateDownloadRequest(url, outputPath, workerCount));
     await engine.StartAsync(job.Id);
@@ -45,8 +56,10 @@ foreach (var workerCount in workerCounts)
 
     var loaded = await engine.FindAsync(job.Id);
     var totalBytes = loaded?.TotalBytes ?? 0;
-    var avgSpeed = stopwatch.Elapsed.TotalSeconds > 0 ? totalBytes / stopwatch.Elapsed.TotalSeconds : 0;
-    rows.Add(new BenchmarkRow(DateTimeOffset.UtcNow, url.ToString(), workerCount, loaded?.State.ToString() ?? "Unknown", totalBytes, stopwatch.Elapsed.TotalSeconds, avgSpeed, outputPath));
+    double? avgSpeed = loaded?.State == DownloadState.Completed ? totalBytes / stopwatch.Elapsed.TotalSeconds : null;
+    rows.Add(new BenchmarkRow(DateTimeOffset.UtcNow, url.ToString(), workerCount, loaded?.State.ToString() ?? "Unknown", totalBytes, stopwatch.Elapsed.TotalSeconds, avgSpeed, outputPath, server?.PeakRequests));
+    Console.WriteLine($"{loaded?.State} in {stopwatch.Elapsed.TotalSeconds:F2} s" +
+        (demoMode ? $", peak simultaneous HTTP requests: {server!.PeakRequests}" : ""));
 }
 
 await File.WriteAllLinesAsync(csvPath, BuildCsv(rows));
@@ -54,7 +67,7 @@ await File.WriteAllTextAsync(chartPath, BuildChartHtml(url.ToString(), rows));
 
 Console.WriteLine($"CSV: {Path.GetFullPath(csvPath)}");
 Console.WriteLine($"Chart: {Path.GetFullPath(chartPath)}");
-return 0;
+return rows.All(row => row.State == nameof(DownloadState.Completed)) ? 0 : 1;
 
 static void DeleteIfExists(string path)
 {
@@ -66,7 +79,7 @@ static void DeleteIfExists(string path)
 
 static IEnumerable<string> BuildCsv(IEnumerable<BenchmarkRow> rows)
 {
-    yield return "timestamp,url,worker_count,state,total_bytes,elapsed_seconds,avg_speed_bytes_per_second,output_path";
+    yield return "timestamp,url,worker_count,state,total_bytes,elapsed_seconds,avg_speed_bytes_per_second,output_path,source,per_request_bytes_per_second,total_limit_bytes_per_second,peak_http_requests";
     foreach (var row in rows)
     {
         yield return string.Join(",", [
@@ -76,8 +89,12 @@ static IEnumerable<string> BuildCsv(IEnumerable<BenchmarkRow> rows)
             row.State,
             row.TotalBytes.ToString(),
             Math.Round(row.ElapsedSeconds, 3).ToString(),
-            Math.Round(row.AvgSpeedBytesPerSecond, 2).ToString(),
-            Escape(row.OutputPath)
+            row.AvgSpeedBytesPerSecond?.ToString("F2") ?? "",
+            Escape(row.OutputPath),
+            row.PeakRequests.HasValue ? "controlled_local" : "url",
+            row.PeakRequests.HasValue ? DemoDownloadServer.PerRequestBytesPerSecond.ToString() : "",
+            row.PeakRequests.HasValue ? DemoDownloadServer.TotalBytesPerSecond.ToString() : "",
+            row.PeakRequests?.ToString() ?? ""
         ]);
     }
 }
@@ -87,9 +104,17 @@ static string Escape(string value)
 
 static string BuildChartHtml(string url, IReadOnlyList<BenchmarkRow> rows)
 {
-    var labels = string.Join(",", rows.Select(row => $"'{row.WorkerCount} worker'"));
-    var times = string.Join(",", rows.Select(row => Math.Round(row.ElapsedSeconds, 3)));
-    var speeds = string.Join(",", rows.Select(row => Math.Round(row.AvgSpeedBytesPerSecond / 1048576, 2)));
+    var completed = rows.Where(row => row.AvgSpeedBytesPerSecond.HasValue).ToArray();
+    var maxTime = completed.Select(row => row.ElapsedSeconds).DefaultIfEmpty(1).Max();
+    var maxSpeed = completed.Select(row => row.AvgSpeedBytesPerSecond!.Value / 1_000_000).DefaultIfEmpty(1).Max();
+    static string Bar(double value, double max) =>
+        $"<meter min='0' max='{max}' value='{value}'></meter> {value:F2}";
+    var table = string.Join("\n", rows.Select(row =>
+        $"<tr><td>{row.WorkerCount}</td><td>{row.State}</td>" +
+        (row.AvgSpeedBytesPerSecond is double speed
+            ? $"<td>{Bar(row.ElapsedSeconds, maxTime)}</td><td>{Bar(speed / 1_000_000, maxSpeed)}</td>"
+            : "<td>—</td><td>—</td>") +
+        $"<td>{row.PeakRequests?.ToString() ?? "—"}</td></tr>"));
 
     return $$"""
     <!doctype html>
@@ -97,31 +122,16 @@ static string BuildChartHtml(string url, IReadOnlyList<BenchmarkRow> rows)
     <head>
       <meta charset="utf-8" />
       <title>pbl4 Local Benchmark</title>
-      <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+      <style>th,td { padding: .5em 1em; text-align: left } meter { width: 8em }</style>
     </head>
     <body style="font-family: Segoe UI, Arial, sans-serif; margin: 32px">
       <h1>pbl4 Local Benchmark</h1>
-      <p>URL: {{url}}</p>
-      <canvas id="chart" style="max-height: 420px"></canvas>
-      <script>
-        new Chart(document.getElementById('chart'), {
-          type: 'bar',
-          data: {
-            labels: [{{labels}}],
-            datasets: [
-              { label: 'Thoi gian (giay)', data: [{{times}}], yAxisID: 'y' },
-              { label: 'Toc do TB (MB/s)', data: [{{speeds}}], yAxisID: 'y1' }
-            ]
-          },
-          options: {
-            responsive: true,
-            scales: {
-              y: { beginAtZero: true, position: 'left' },
-              y1: { beginAtZero: true, position: 'right', grid: { drawOnChartArea: false } }
-            }
-          }
-        });
-      </script>
+      <p>URL: {{System.Net.WebUtility.HtmlEncode(url)}}</p>
+      {{(rows.Any(r => r.PeakRequests.HasValue) ? "<p>Mo phong cuc bo: 8 MB/s moi yeu cau, 36 MB/s tong.</p>" : "")}}
+      <table>
+        <thead><tr><th>Worker</th><th>Trạng thái</th><th>Thời gian (s)</th><th>Tốc độ TB (MB/s)</th><th>Yêu cầu đồng thời cao nhất</th></tr></thead>
+        <tbody>{{table}}</tbody>
+      </table>
     </body>
     </html>
     """;
@@ -134,6 +144,7 @@ internal sealed record BenchmarkRow(
     string State,
     long TotalBytes,
     double ElapsedSeconds,
-    double AvgSpeedBytesPerSecond,
-    string OutputPath);
+    double? AvgSpeedBytesPerSecond,
+    string OutputPath,
+    int? PeakRequests);
 

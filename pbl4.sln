@@ -24,6 +24,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "pbl4.Benchmark", "src\Bench
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "pbl4.Integration.Tests", "tests\Integration.Tests\pbl4.Integration.Tests.csproj", "{F35B7B89-87DD-4403-A5BD-3D4A3C910001}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "pbl4.Demo", "src\Demo\pbl4.Demo.csproj", "{D1D76AE2-5433-45D6-B780-7B0E3136CD4A}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -74,5 +76,9 @@ Global
 		{F35B7B89-87DD-4403-A5BD-3D4A3C910001}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{F35B7B89-87DD-4403-A5BD-3D4A3C910001}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{F35B7B89-87DD-4403-A5BD-3D4A3C910001}.Release|Any CPU.Build.0 = Release|Any CPU
+		{D1D76AE2-5433-45D6-B780-7B0E3136CD4A}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{D1D76AE2-5433-45D6-B780-7B0E3136CD4A}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{D1D76AE2-5433-45D6-B780-7B0E3136CD4A}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{D1D76AE2-5433-45D6-B780-7B0E3136CD4A}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 EndGlobal

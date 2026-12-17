@@ -98,6 +98,25 @@ $env:PBL4_SQLSERVER_CONNECTION_STRING="Server=DESKTOP-K647TQ4;Database=pbl4_down
 
 ## Benchmark
 
+### Mô phỏng tải 150 MB và 2 GB trên cùng máy
+
+Trong WinForms, hai URL đầu tiên (đường dẫn `/demo/150MB.bin` và `/demo/2GB.bin`) dùng máy chủ HTTP thử nghiệm ngay trên máy. Chọn một URL, đặt `Limit KiB/s = 0`, lần lượt chọn `Threads = 1, 4, 8` và bấm **Tải xuống**. Chờ lượt trước hoàn thành rồi mới bắt đầu lượt sau. Dùng tên file đầu ra khác nhau nếu muốn giữ từng bản. Máy chủ tự khởi động khi dùng URL mô phỏng và dùng cổng loopback 48741 để có thể tiếp tục tải sau khi mở lại ứng dụng.
+
+Nguồn này gửi dữ liệu thật qua HTTP Range. Mỗi yêu cầu được cấp tối đa **8 MB/s**, mọi yêu cầu chia sẻ **36 MB/s** trên cùng máy chủ (1 MB = 1.000.000 byte). Các mức trần lý thuyết với 1, 4, 8 worker lần lượt là 8, 32 và 36 MB/s. Thời gian hoàn thành được đo trên máy chạy. URL Internet sử dụng tốc độ thực của nguồn tải.
+
+Chạy benchmark từ thư mục dự án để đo tự động cả ba cấu hình. Cần .NET 8 và ASP.NET Core Runtime 8 (đi kèm .NET 8 SDK).
+
+```powershell
+.\scripts\benchmark.ps1 -DemoSize 150MB
+.\scripts\benchmark.ps1 -DemoSize 2GB
+```
+
+Mỗi lệnh chạy một lượt cho từng cấu hình và ghi CSV, biểu đồ vào `benchmark-results/demo-150MB` hoặc `benchmark-results/demo-2GB`. Đồng hồ bắt đầu ngay trước khi engine kiểm tra URL và dừng sau khi tải và ghi tệp hoàn tất. CSV lưu thời gian, tốc độ trung bình, hai giới hạn và số yêu cầu HTTP đồng thời cao nhất mà máy chủ quan sát được (`peak_http_requests`).
+
+Khi viết báo cáo, dùng các dòng `Completed` và ghi rõ **mô phỏng trên localhost**. Một lượt benchmark 2 GB lưu ba tệp đầu ra, tổng khoảng 6 GB. Dùng `-OutputDir` riêng cho từng lần đo nếu muốn giữ toàn bộ kết quả.
+
+### Benchmark với URL tự chọn
+
 Benchmark so sanh 1, 4 va 8 worker. Khi co nhieu hon 1 worker, engine chia file thanh toi da 4 chunk cho moi worker; moi worker lay chunk tiep theo tu hang doi khi ranh.
 
 ```powershell
