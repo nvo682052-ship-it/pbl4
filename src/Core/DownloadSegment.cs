@@ -37,6 +37,12 @@ public sealed class DownloadSegment
 
     public long RemainingBytes => Math.Max(0, Length - DownloadedBytes);
 
+    internal void Restore(long count)
+    {
+        DownloadedBytes = count;
+        State = count == Length ? SegmentState.Completed : SegmentState.Pending;
+    }
+
     public void MarkRunning() => State = SegmentState.Running;
 
     public void MarkCompleted()
@@ -61,4 +67,3 @@ public sealed class DownloadSegment
         }
     }
 }
-

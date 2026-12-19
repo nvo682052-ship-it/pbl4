@@ -16,10 +16,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\..\src\Demo\pbl4.Demo.csproj" />
     <ProjectReference Include="..\..\src\Core\pbl4.Core.csproj" />
     <ProjectReference Include="..\..\src\Networking\pbl4.Networking.csproj" />
     <ProjectReference Include="..\..\src\OSIntegration\pbl4.OSIntegration.csproj" />
     <ProjectReference Include="..\..\src\Persistence\pbl4.Persistence.csproj" />
   </ItemGroup>
 </Project>
-

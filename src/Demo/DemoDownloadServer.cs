@@ -17,14 +17,20 @@ public sealed class DemoDownloadServer : IDisposable
     public const string LargeFile = "2GB.bin";
 
     private readonly IWebHost _host;
+    private readonly long _requestLimit;
+    private readonly long _totalLimit;
     private readonly byte[] _pattern = new byte[256 * 1024];
     private readonly object _scheduleLock = new();
     private long _nextServerSend;
     private int _activeRequests;
     private int _peakRequests;
 
-    public DemoDownloadServer(int port = 0)
+    public DemoDownloadServer(int port = 0, long requestLimit = PerRequestBytesPerSecond, long totalLimit = TotalBytesPerSecond)
     {
+        ArgumentOutOfRangeException.ThrowIfNegative(requestLimit);
+        ArgumentOutOfRangeException.ThrowIfNegative(totalLimit);
+        _requestLimit = requestLimit;
+        _totalLimit = totalLimit;
         new Random(2026).NextBytes(_pattern);
         _host = new WebHostBuilder()
             .UseKestrel(options => options.Listen(IPAddress.Loopback, port))
@@ -73,7 +79,14 @@ public sealed class DemoDownloadServer : IDisposable
         }
 
         response.ContentType = "application/octet-stream";
+        response.Headers.ETag = $"\"pbl4-2026-v1-{size}\"";
         response.Headers.AcceptRanges = "bytes";
+        if (context.Request.Headers.TryGetValue("If-Match", out var tag) &&
+            tag != "*" && tag != response.Headers.ETag)
+        {
+            response.StatusCode = StatusCodes.Status412PreconditionFailed;
+            return;
+        }
         long start = 0, end = size - 1;
         if (!isHead && context.Request.Headers.TryGetValue("Range", out var header))
         {
@@ -122,19 +135,24 @@ public sealed class DemoDownloadServer : IDisposable
         {
             var index = (int)(offset % _pattern.Length);
             var count = (int)Math.Min(end - offset + 1, _pattern.Length - index);
-            // Wait for this request's bytes before reserving shared capacity. Otherwise
-            // one slow request can reserve a future slot ahead of other ready workers.
-            var requestTicks = count * Stopwatch.Frequency / PerRequestBytesPerSecond;
-            requestDue = Math.Max(requestDue + requestTicks, Stopwatch.GetTimestamp());
-            await WaitUntilAsync(requestDue, context.RequestAborted);
-            long sendAt;
-            lock (_scheduleLock)
+            // Giá trị 0 bỏ qua hoàn toàn bộ điều tiết tương ứng.
+            if (_requestLimit > 0)
             {
-                var sharedTicks = count * Stopwatch.Frequency / TotalBytesPerSecond;
-                sendAt = Math.Max(Stopwatch.GetTimestamp(), _nextServerSend + sharedTicks);
-                _nextServerSend = sendAt;
+                var ticks = count * Stopwatch.Frequency / _requestLimit;
+                requestDue = Math.Max(requestDue + ticks, Stopwatch.GetTimestamp());
+                await WaitUntilAsync(requestDue, context.RequestAborted);
             }
-            await WaitUntilAsync(sendAt, context.RequestAborted);
+            if (_totalLimit > 0)
+            {
+                long sendAt;
+                lock (_scheduleLock)
+                {
+                    var ticks = count * Stopwatch.Frequency / _totalLimit;
+                    sendAt = Math.Max(Stopwatch.GetTimestamp(), _nextServerSend + ticks);
+                    _nextServerSend = sendAt;
+                }
+                await WaitUntilAsync(sendAt, context.RequestAborted);
+            }
             await context.Response.Body.WriteAsync(_pattern.AsMemory(index, count), context.RequestAborted);
             offset += count;
         }

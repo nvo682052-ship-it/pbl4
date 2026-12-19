@@ -1,0 +1,5 @@
+method,workers,n,seconds_avg,seconds_sd,MBps_avg,MBps_sd,cpu_pct_avg,cpu_pct_sd,working_MiB_avg,working_MiB_sd,peak_MiB_avg,peak_MiB_sd,threads_avg,threads_sd,pool_threads_avg,pool_threads_sd,http_avg,http_sd,writes_avg,writes_sd,speedup,reduction_pct
+A,1,1,1.8497224,,1081.24332603,,1.26708202269,,31.2621774673,,31.71875,,12,,2,,1,,1,,1.00000,0.0000
+B,4,1,2.7066729,,738.91455447,,4.04093896976,,34.2335605621,,35.390625,,19,,5,,4,,4,,0.68339,-46.3286
+C,4,1,2.7463703,,728.233916599,,3.84029604456,,34.4934368134,,35.6875,,20,,11,,4,,4,,0.67352,-48.4747
+D,4,1,1.812831,,1103.24680017,,5.31512130291,,35.7556152344,,38.234375,,20,,11,,4,,4,,1.02035,1.9944

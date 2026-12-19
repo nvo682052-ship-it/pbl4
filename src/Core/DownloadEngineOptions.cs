@@ -2,6 +2,8 @@ namespace pbl4.Core;
 
 public sealed class DownloadEngineOptions
 {
+    public int MaxConcurrentWrites { get; init; } = 4;
+
     public int DefaultConcurrency { get; init; } = 4;
 
     public int MaxConcurrency { get; init; } = 8;

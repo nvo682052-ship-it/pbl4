@@ -28,7 +28,7 @@ public sealed class TokenBucketRateLimiter
             return;
         }
 
-        while (true)
+        while (bytes > 0)
         {
             cancellationToken.ThrowIfCancellationRequested();
             double missingTokens;
@@ -36,13 +36,15 @@ public sealed class TokenBucketRateLimiter
             lock (_lock)
             {
                 Refill();
-                if (_tokens >= bytes)
+                var portion = (int)Math.Min(bytes, _capacity);
+                if (_tokens >= portion)
                 {
-                    _tokens -= bytes;
-                    return;
+                    _tokens -= portion;
+                    bytes -= portion;
+                    continue;
                 }
 
-                missingTokens = bytes - _tokens;
+                missingTokens = portion - _tokens;
             }
 
             var delayMs = Math.Max(1, missingTokens / _refillBytesPerSecond * 1000.0);
@@ -63,4 +65,3 @@ public sealed class TokenBucketRateLimiter
         _lastRefill = now;
     }
 }
-

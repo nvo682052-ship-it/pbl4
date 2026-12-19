@@ -6,19 +6,22 @@ internal sealed class SegmentFileWriteStream : Stream
 {
     private readonly ISafeFileWriter _writer;
     private readonly TokenBucketRateLimiter? _limiter;
-    private readonly Action<int> _onBytesWritten;
+    private readonly Action<ReadOnlyMemory<byte>> _onBytesWritten;
     private readonly CancellationToken _cancellationToken;
     private long _offset;
+    private readonly long _end;
 
     public SegmentFileWriteStream(
         ISafeFileWriter writer,
         long startOffset,
+        long end,
         TokenBucketRateLimiter? limiter,
-        Action<int> onBytesWritten,
+        Action<ReadOnlyMemory<byte>> onBytesWritten,
         CancellationToken cancellationToken)
     {
         _writer = writer;
         _offset = startOffset;
+        _end = end;
         _limiter = limiter;
         _onBytesWritten = onBytesWritten;
         _cancellationToken = cancellationToken;
@@ -59,6 +62,8 @@ internal sealed class SegmentFileWriteStream : Stream
 
     public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
     {
+        if (buffer.Length > _end - _offset + 1)
+            throw new InvalidDataException("Block vượt phạm vi segment.");
         var linkedToken = cancellationToken.CanBeCanceled ? cancellationToken : _cancellationToken;
         if (_limiter is not null)
         {
@@ -67,7 +72,6 @@ internal sealed class SegmentFileWriteStream : Stream
 
         await _writer.WriteAsync(_offset, buffer, linkedToken);
         _offset += buffer.Length;
-        _onBytesWritten(buffer.Length);
+        _onBytesWritten(buffer);
     }
 }
-

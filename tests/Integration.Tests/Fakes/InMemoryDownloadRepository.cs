@@ -39,28 +39,10 @@ internal sealed class InMemoryDownloadRepository : IDownloadRepository
             return Task.CompletedTask;
         }
 
-        var existing = job.Segments.First(item => item.Index == segment.Index);
-        if (existing.State != SegmentState.Running && segment.State == SegmentState.Running)
-        {
-            existing.MarkRunning();
-        }
-
-        var delta = segment.DownloadedBytes - existing.DownloadedBytes;
-        if (delta > 0)
-        {
-            existing.AddProgress(delta);
-        }
-
-        if (segment.State == SegmentState.Completed)
-        {
-            existing.MarkCompleted();
-        }
-
-        if (segment.State == SegmentState.Failed)
-        {
-            existing.MarkFailed();
-        }
-
+        _jobs.AddOrUpdate(jobId, job, (_, current) => new DownloadJob(current.Id, current.Url, current.OutputPath,
+            current.TotalBytes, current.Segments.Select(s => s.Index == segment.Index ?
+                new DownloadSegment(s.Index, s.Start, s.End, segment.DownloadedBytes, segment.State) : s).ToList(),
+            current.State, current.RequestedConcurrency));
         return Task.CompletedTask;
     }
 

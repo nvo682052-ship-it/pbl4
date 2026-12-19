@@ -50,6 +50,8 @@ public sealed class HttpRangeClient : IHttpRangeClient, IDisposable
             HttpCompletionOption.ResponseHeadersRead,
             cancellationToken);
 
+        if (response.StatusCode is HttpStatusCode.MethodNotAllowed or HttpStatusCode.NotImplemented)
+            return await ProbeWithSingleByteRangeAsync(url, response, cancellationToken);
         response.EnsureSuccessStatusCode();
 
         var supportsRanges = HasAcceptRangesBytes(response);
@@ -79,23 +81,22 @@ public sealed class HttpRangeClient : IHttpRangeClient, IDisposable
         response.EnsureSuccessStatusCode();
 
         var contentLength = response.Content.Headers.ContentLength;
-        var supportsRanges = HasAcceptRangesBytes(headResponse) || HasAcceptRangesBytes(response);
+        var supportsRanges = false;
 
         if (response.StatusCode == HttpStatusCode.PartialContent)
         {
             supportsRanges = true;
-            if (response.Content.Headers.ContentRange is not null &&
-                HttpRangeParser.TryParseContentRange(response.Content.Headers.ContentRange.ToString(), out var parsedRange))
-            {
-                contentLength = parsedRange.TotalLength;
-            }
+            var range = response.Content.Headers.ContentRange;
+            if (range?.Unit != "bytes" || range.From != 0 || range.To != 0 || range.Length is not > 0)
+                throw new InvalidDataException("Content-Range probe không hợp lệ.");
+            contentLength = range.Length;
         }
 
         return new HttpRangeProbeResult(
             url,
             supportsRanges,
             contentLength ?? headResponse.Content.Headers.ContentLength,
-            response.Headers.ETag?.Tag ?? headResponse.Headers.ETag?.Tag,
+            response.Headers.ETag?.ToString() ?? headResponse.Headers.ETag?.ToString(),
             response.Content.Headers.LastModified ?? headResponse.Content.Headers.LastModified,
             response.Content.Headers.ContentType?.MediaType ?? headResponse.Content.Headers.ContentType?.MediaType,
             response.Version);
@@ -121,7 +122,7 @@ public sealed class HttpRangeClient : IHttpRangeClient, IDisposable
             url,
             supportsRanges,
             contentLength,
-            response.Headers.ETag?.Tag,
+            response.Headers.ETag?.ToString(),
             response.Content.Headers.LastModified,
             response.Content.Headers.ContentType?.MediaType,
             response.Version);
@@ -131,7 +132,8 @@ public sealed class HttpRangeClient : IHttpRangeClient, IDisposable
         long start,
         long end,
         Stream destination,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        HttpRangeProbeResult? source = null)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(start);
         if (end < start)
@@ -143,48 +145,40 @@ public sealed class HttpRangeClient : IHttpRangeClient, IDisposable
 
         // Day la minh hoa HTTP Range Request o tang ung dung:
         // client yeu cau server chi tra ve byte tu start den end.
-        request.Headers.Range = new RangeHeaderValue(start, end);
-
+        ConfigureDownload(request, start, end, source);
         using var response = await _httpClient.SendAsync(
-            request,
-            HttpCompletionOption.ResponseHeadersRead,
-            cancellationToken);
-
-        if (response.StatusCode != HttpStatusCode.PartialContent)
-        {
-            throw new HttpRangeRequestException(
-                response.StatusCode,
-                start,
-                end,
-                response.Headers.RetryAfter?.Delta);
-        }
-
-        ParsedContentRange? parsedRange = null;
-        if (response.Content.Headers.ContentRange is not null)
-        {
-            var headerValue = response.Content.Headers.ContentRange.ToString();
-            if (HttpRangeParser.TryParseContentRange(headerValue, out var parsed))
-            {
-                parsedRange = parsed;
-            }
-        }
-
+            request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        var parsedRange = ValidateResponse(response, start, end, source);
         await using var networkStream = await response.Content.ReadAsStreamAsync(cancellationToken);
-        var buffer = new byte[_options.BufferSize];
+        using var rented = System.Buffers.MemoryPool<byte>.Shared.Rent(_options.BufferSize);
+        var buffer = rented.Memory[.._options.BufferSize];
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         long bytesReadTotal = 0;
 
         while (true)
         {
-            var read = await networkStream.ReadAsync(buffer, cancellationToken);
+            // Chỉ tính thời gian chờ mạng, không tính thời gian chờ token giới hạn băng thông.
+            timeout.CancelAfter(_options.Timeout);
+            int read;
+            try { read = await networkStream.ReadAsync(buffer, timeout.Token); }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && timeout.IsCancellationRequested)
+            {
+                throw new TimeoutException("Quá thời gian chờ dữ liệu HTTP.");
+            }
+            timeout.CancelAfter(Timeout.InfiniteTimeSpan);
             if (read == 0)
             {
                 break;
             }
 
-            await destination.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
+            if (read > end - start + 1 - bytesReadTotal)
+                throw new InvalidDataException("Dữ liệu vượt phạm vi segment.");
+            await destination.WriteAsync(buffer[..read], cancellationToken);
             bytesReadTotal += read;
         }
 
+        if (bytesReadTotal != end - start + 1)
+            throw new EndOfStreamException("Thiếu dữ liệu segment.");
         return new HttpRangeResponse(
             response.StatusCode,
             start,
@@ -193,7 +187,40 @@ public sealed class HttpRangeClient : IHttpRangeClient, IDisposable
             parsedRange?.End,
             parsedRange?.TotalLength,
             bytesReadTotal,
-            IsPartialContent: true);
+            IsPartialContent: parsedRange is not null);
+    }
+
+    public static void ConfigureDownload(HttpRequestMessage request, long start, long end, HttpRangeProbeResult? source)
+    {
+        if (source?.SupportsRanges != false)
+            request.Headers.Range = new RangeHeaderValue(start, end);
+        else if (start != 0 || end != source.ContentLength - 1)
+            throw new InvalidDataException("Nguồn không hỗ trợ tải tiếp.");
+
+        // Ràng buộc mọi request với cùng phiên bản tài nguyên.
+        if (source?.ETag is string tag && EntityTagHeaderValue.TryParse(tag, out var etag) && !etag.IsWeak)
+            request.Headers.IfMatch.Add(etag);
+        else if (source?.LastModified is { } modified)
+            request.Headers.IfUnmodifiedSince = modified;
+    }
+
+    public static ParsedContentRange? ValidateResponse(HttpResponseMessage response, long start, long end,
+        HttpRangeProbeResult? source)
+    {
+        bool partial = source?.SupportsRanges != false;
+        if (response.StatusCode != (partial ? HttpStatusCode.PartialContent : HttpStatusCode.OK))
+            throw new HttpRangeRequestException(response.StatusCode, start, end, response.Headers.RetryAfter?.Delta);
+        var headers = response.Content.Headers;
+        if ((headers.ContentLength is long size && size != end - start + 1) ||
+            (source?.ETag is string tag && response.Headers.ETag is { } actual && actual.ToString() != tag) ||
+            (source?.LastModified is { } date && headers.LastModified is { } observed && date != observed))
+            throw new InvalidDataException("Kích thước hoặc phiên bản nguồn đã thay đổi.");
+        if (!partial) return null;
+        if (!HttpRangeParser.TryParseContentRange(headers.ContentRange?.ToString(), out var range) ||
+            range.Start != start || range.End != end ||
+            (source?.ContentLength is long total && range.TotalLength != total))
+            throw new InvalidDataException("Content-Range không khớp yêu cầu.");
+        return range;
     }
 
     public void Dispose()

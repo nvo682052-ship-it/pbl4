@@ -15,7 +15,7 @@ Huong trien khai: **WinForms desktop app**, tai truc tiep tren may nguoi dung. K
 ## Diem hoc thuat chinh
 
 - HTTP/HTTPS segmented download bang `Range: bytes=start-end`.
-- Windows Thread Pool qua `Task.Run` va async task scheduling.
+- UI dùng .NET ThreadPool. Benchmark cho chọn Windows Thread Pool hoặc managed ThreadPool theo tiến trình.
 - Gioi han song song bang `SemaphoreSlim`.
 - Phan phoi work dong: worker hoan thanh chunk se lay chunk tiep theo tu hang doi, toi da bang so Threads da chon.
 - Overlapped I/O qua `FileOptions.Asynchronous` va `RandomAccess.WriteAsync`.
@@ -34,7 +34,7 @@ pbl4/
 |   |-- OSIntegration/    ThreadPool, Overlapped I/O writer, named pipe
 |   |-- Persistence/      SQLite repository va resume metadata
 |   |-- UI/               WinForms desktop app
-|   `-- Benchmark/        Benchmark local 1/4/8 worker
+|   `-- Benchmark/        Benchmark A/B/C/D, 1/2/4/8 worker
 |-- tests/
 |   |-- Core.Tests/
 |   |-- Networking.Tests/
@@ -104,31 +104,18 @@ Trong WinForms, hai URL đầu tiên (đường dẫn `/demo/150MB.bin` và `/de
 
 Nguồn này gửi dữ liệu thật qua HTTP Range. Mỗi yêu cầu được cấp tối đa **8 MB/s**, mọi yêu cầu chia sẻ **36 MB/s** trên cùng máy chủ (1 MB = 1.000.000 byte). Các mức trần lý thuyết với 1, 4, 8 worker lần lượt là 8, 32 và 36 MB/s. Thời gian hoàn thành được đo trên máy chạy. URL Internet sử dụng tốc độ thực của nguồn tải.
 
-Chạy benchmark từ thư mục dự án để đo tự động cả ba cấu hình. Cần .NET 8 và ASP.NET Core Runtime 8 (đi kèm .NET 8 SDK).
+Mở **Benchmark** trên WinForms hoặc chạy PowerShell từ thư mục dự án. Cần .NET 8 và ASP.NET Core Runtime 8.
 
 ```powershell
-.\scripts\benchmark.ps1 -DemoSize 150MB
-.\scripts\benchmark.ps1 -DemoSize 2GB
+.\scripts\benchmark.ps1 -DemoSize 150MB -Runs 1 -Workers "8"
+.\scripts\benchmark.ps1 -DemoSize 150MB -Unlimited -Runs 5
+.\scripts\benchmark.ps1 -DemoSize 2GB -Methods "A,C,D" -Workers "4,8" -Runs 1
+.\scripts\benchmark.ps1 -Url "https://example.org/file.bin" -Runs 1 -Methods "A,D" -Workers "4"
 ```
 
-Mỗi lệnh chạy một lượt cho từng cấu hình và ghi CSV, biểu đồ vào `benchmark-results/demo-150MB` hoặc `benchmark-results/demo-2GB`. Đồng hồ bắt đầu ngay trước khi engine kiểm tra URL và dừng sau khi tải và ghi tệp hoàn tất. CSV lưu thời gian, tốc độ trung bình, hai giới hạn và số yêu cầu HTTP đồng thời cao nhất mà máy chủ quan sát được (`peak_http_requests`).
+Thay URL ví dụ bằng tệp thật. URL ngoài không bị điều tiết. Dùng `-Sha256` để cung cấp hash tin cậy, nếu thiếu chỉ kiểm tra các lượt có cùng hash với lượt đầu. Mặc định dùng Windows Thread Pool trên Windows, `-Pool managed` để đối chiếu. Cấu hình `-PerRequest` và `-Total` theo byte/s, 0 tắt từng giới hạn. `-Depth 8` là số lệnh ghi D tối đa. Mặc định 5 vòng × 13 cấu hình = 65 lượt, tương đương 130 GB ghi với tệp 2 GB. Chỉ giữ tệp dữ liệu khi dùng `-Keep` hoặc lượt lỗi. Dùng thư mục mới với `-OutputDir`.
 
-Khi viết báo cáo, dùng các dòng `Completed` và ghi rõ **mô phỏng trên localhost**. Một lượt benchmark 2 GB lưu ba tệp đầu ra, tổng khoảng 6 GB. Dùng `-OutputDir` riêng cho từng lần đo nếu muốn giữ toàn bộ kết quả.
-
-### Benchmark với URL tự chọn
-
-Benchmark so sanh 1, 4 va 8 worker. Khi co nhieu hon 1 worker, engine chia file thanh toi da 4 chunk cho moi worker; moi worker lay chunk tiep theo tu hang doi khi ranh.
-
-```powershell
-.\scripts\benchmark.ps1 -Url "http://speedtest.tele2.net/100MB.zip"
-```
-
-Ket qua xuat ra:
-
-```text
-benchmark-results/benchmark.csv
-benchmark-results/benchmark-chart.html
-```
+Mỗi phiên tạo `benchmark.csv`, `summary.csv` và `benchmark-chart.html` trong thư mục con riêng của `benchmark-results`. Xem [phương pháp đo và hướng dẫn demo](docs/THUC_NGHIEM.md).
 
 ## Test
 

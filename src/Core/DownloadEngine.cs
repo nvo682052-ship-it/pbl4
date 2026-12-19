@@ -13,7 +13,14 @@ public sealed class DownloadEngine
     private readonly IDownloadRepository _repository;
     private readonly ProgressReporter _progressReporter;
     private readonly DownloadEngineOptions _options;
-    private readonly ConcurrentDictionary<Guid, CancellationTokenSource> _runningJobs = new();
+    private sealed class Session(CancellationTokenSource cancellation)
+    {
+        public CancellationTokenSource Cancellation { get; } = cancellation;
+        public TaskCompletionSource Stopped { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public volatile bool CancelRequested;
+    }
+
+    private readonly ConcurrentDictionary<Guid, Session> _runningJobs = new();
 
     public DownloadEngine(
         IHttpRangeClient httpClient,
@@ -60,16 +67,30 @@ public sealed class DownloadEngine
     }
     public async Task StartAsync(Guid jobId, long? bandwidthLimitBytesPerSecond = null, CancellationToken cancellationToken = default)
     {
-        var job = await LoadJobOrThrowAsync(jobId, cancellationToken);
-
-        // Dang chay roi thi khong chay them lan nua (bam Resume 2 lan).
-        var jobCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        if (!_runningJobs.TryAdd(job.Id, jobCts))
+        var session = new Session(CancellationTokenSource.CreateLinkedTokenSource(cancellationToken));
+        if (!_runningJobs.TryAdd(jobId, session))
         {
-            jobCts.Dispose();
+            session.Cancellation.Dispose();
             return;
         }
 
+        try
+        {
+            var job = await LoadJobOrThrowAsync(jobId, cancellationToken);
+            if (job.State is DownloadState.Completed or DownloadState.Canceled) return;
+            await ExecuteAsync(job, session, bandwidthLimitBytesPerSecond);
+        }
+        finally
+        {
+            _runningJobs.TryRemove(jobId, out _);
+            session.Stopped.TrySetResult();
+            session.Cancellation.Dispose();
+        }
+    }
+
+    private async Task ExecuteAsync(DownloadJob job, Session session, long? bandwidthLimitBytesPerSecond)
+    {
+        var cancellationToken = session.Cancellation.Token;
         try
         {
             if (job.State != DownloadState.Running)
@@ -78,17 +99,16 @@ public sealed class DownloadEngine
                 await _repository.UpdateJobStateAsync(job.Id, job.State, cancellationToken);
             }
 
-            await RunJobAsync(job, bandwidthLimitBytesPerSecond, jobCts.Token);
+            await RunJobAsync(job, bandwidthLimitBytesPerSecond, cancellationToken);
         }
         catch (OperationCanceledException)
         {
-            var latest = await _repository.FindAsync(job.Id, CancellationToken.None);
-
-            if (latest?.State == DownloadState.Canceled)
+            if (session.CancelRequested)
             {
                 if (!job.IsTerminal)
                 {
                     job.TransitionTo(DownloadState.Canceled);
+                    await _repository.UpdateJobStateAsync(job.Id, job.State, CancellationToken.None);
                 }
 
                 Publish(job, 0, "Job da bi huy.");
@@ -113,52 +133,42 @@ public sealed class DownloadEngine
                 Publish(job, 0, $"Job failed: {ex.Message}");
             }
         }
-        finally
-        {
-            _runningJobs.TryRemove(job.Id, out _);
-            jobCts.Dispose();
-        }
+    }
+
+    // Chờ worker, checkpoint và handle cũ kết thúc trước khi cho tải tiếp.
+    private async Task StopAsync(Guid id, bool cancel)
+    {
+        if (!_runningJobs.TryGetValue(id, out var session)) return;
+        if (cancel) session.CancelRequested = true;
+        try { await session.Cancellation.CancelAsync(); }
+        catch (ObjectDisposedException) { } // Phiên vừa kết thúc.
+        await session.Stopped.Task;
     }
 
     public async Task PauseAsync(Guid jobId, CancellationToken cancellationToken = default)
     {
-        var job = await LoadJobOrThrowAsync(jobId, cancellationToken);
-        if (job.State != DownloadState.Running)
-        {
-            return;
-        }
-
-        job.TransitionTo(DownloadState.Paused);
-        await _repository.UpdateJobStateAsync(job.Id, DownloadState.Paused, cancellationToken);
-
-        if (_runningJobs.TryGetValue(jobId, out var cts))
-        {
-            await cts.CancelAsync();
-        }
-
-        Publish(job, 0, "Da gui tin hieu pause.");
+        cancellationToken.ThrowIfCancellationRequested();
+        await StopAsync(jobId, false);
     }
 
     public async Task ResumeAsync(Guid jobId, long? bandwidthLimitBytesPerSecond = null, CancellationToken cancellationToken = default)
     {
+        if (_runningJobs.TryGetValue(jobId, out var previous) && previous.Cancellation.IsCancellationRequested)
+            await previous.Stopped.Task.WaitAsync(cancellationToken);
         await StartAsync(jobId, bandwidthLimitBytesPerSecond, cancellationToken);
     }
 
     public async Task CancelAsync(Guid jobId, CancellationToken cancellationToken = default)
     {
+        await StopAsync(jobId, true);
         var job = await LoadJobOrThrowAsync(jobId, cancellationToken);
-        if (job.IsTerminal)
+        if (job.State is DownloadState.Completed or DownloadState.Canceled)
         {
             return;
         }
 
         job.TransitionTo(DownloadState.Canceled);
         await _repository.UpdateJobStateAsync(job.Id, DownloadState.Canceled, cancellationToken);
-
-        if (_runningJobs.TryGetValue(jobId, out var cts))
-        {
-            await cts.CancelAsync();
-        }
 
         Publish(job, 0, "Job da bi huy.");
     }
@@ -172,15 +182,22 @@ public sealed class DownloadEngine
     public ChannelReader<DownloadProgressSnapshot> Subscribe(Guid jobId)
         => _progressReporter.Subscribe(jobId);
 
+    public void Unsubscribe(Guid jobId, ChannelReader<DownloadProgressSnapshot> reader)
+        => _progressReporter.Unsubscribe(jobId, reader);
+
     private async Task RunJobAsync(DownloadJob job, long? bandwidthLimitBytesPerSecond, CancellationToken cancellationToken)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(job.OutputPath)) ?? ".");
+        var source = await _httpClient.ProbeAsync(job.Url, cancellationToken);
+        ResumeProof.ValidatePlan(job, source);
+        using var proof = new ResumeProof(job, source);
         var speedMeter = new SpeedMeter();
         var isCompleted = false;
 
-        await using (var writer = new SafeFileWriter(job.PartPath))
+        await using (var writer = new SafeFileWriter(job.PartPath, _options.MaxConcurrentWrites))
         {
-            await writer.InitializeAsync(job.TotalBytes, cancellationToken);
+            await writer.InitializeAsync(job.TotalBytes, proof.RestoreAsync, cancellationToken);
+            await _repository.SaveAsync(job, cancellationToken);
 
             await using var threadPool = new ThreadPoolManager(Math.Min(job.RequestedConcurrency, _options.MaxConcurrency));
             var limiter = bandwidthLimitBytesPerSecond is > 0
@@ -194,7 +211,7 @@ public sealed class DownloadEngine
 
             // Task luu tien do dinh ky: chi 1 task ghi DB, tranh nhieu luong cung ghi SQLite.
             using var saverCts = new CancellationTokenSource();
-            var saverTask = SaveProgressPeriodicallyAsync(job, saverCts.Token);
+            var saverTask = SaveProgressPeriodicallyAsync(job, proof, saverCts.Token);
 
             var workers = Enumerable.Range(0, workerCount)
                 .Select(_ => threadPool.RunAsync(async token =>
@@ -204,7 +221,7 @@ public sealed class DownloadEngine
                         Interlocked.Increment(ref activeSegments);
                         try
                         {
-                            await DownloadSegmentWithRetryAsync(job, segment, writer, limiter, speedMeter, () => activeSegments, token);
+                            await DownloadSegmentWithRetryAsync(job, segment, writer, source, proof, limiter, speedMeter, () => activeSegments, token);
                         }
                         finally
                         {
@@ -226,6 +243,7 @@ public sealed class DownloadEngine
                 await saverCts.CancelAsync();
                 await saverTask;
                 await SaveUnfinishedSegmentsAsync(job);
+                await proof.SaveAsync();
             }
         }
 
@@ -233,13 +251,15 @@ public sealed class DownloadEngine
         {
             // Windows khong cho rename/delete file khi handle van mo.
             // Vi vay SafeFileWriter phai dispose xong moi move .part thanh file dich.
+            cancellationToken.ThrowIfCancellationRequested();
             File.Move(job.PartPath, job.OutputPath, overwrite: true);
+            await _repository.UpdateJobStateAsync(job.Id, DownloadState.Completed, CancellationToken.None);
             job.TransitionTo(DownloadState.Completed);
-            await _repository.UpdateJobStateAsync(job.Id, DownloadState.Completed, cancellationToken);
             Publish(job, speedMeter.BytesPerSecond, "Download hoan tat.");
+            proof.Complete();
         }
     }
-    private async Task SaveProgressPeriodicallyAsync(DownloadJob job, CancellationToken cancellationToken)
+    private async Task SaveProgressPeriodicallyAsync(DownloadJob job, ResumeProof proof, CancellationToken cancellationToken)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(3));
         try
@@ -247,6 +267,7 @@ public sealed class DownloadEngine
             while (await timer.WaitForNextTickAsync(cancellationToken))
             {
                 await SaveUnfinishedSegmentsAsync(job);
+                await proof.SaveAsync();
             }
         }
         catch (OperationCanceledException)
@@ -279,6 +300,8 @@ public sealed class DownloadEngine
         DownloadJob job,
         DownloadSegment segment,
         ISafeFileWriter writer,
+        HttpRangeProbeResult source,
+        ResumeProof proof,
         TokenBucketRateLimiter? limiter,
         SpeedMeter speedMeter,
         Func<int> activeSegmentCount,
@@ -291,19 +314,27 @@ public sealed class DownloadEngine
             try
             {
                 segment.MarkRunning();
-                await DownloadSegmentOnceAsync(job, segment, writer, limiter, speedMeter, activeSegmentCount, cancellationToken);
+                await DownloadSegmentOnceAsync(job, segment, writer, source, proof, limiter, speedMeter, activeSegmentCount, cancellationToken);
                 await _repository.UpdateSegmentAsync(job.Id, segment, cancellationToken);
                 return;
             }
-            catch (Exception ex) when (ex is not OperationCanceledException && attempt < _options.MaxRetryAttempts)
+            catch (Exception ex) when (segment.RemainingBytes > 0 && ex is not OperationCanceledException and not InvalidDataException
+                and not HttpRangeRequestException { StatusCode: HttpStatusCode.PreconditionFailed } &&
+                source.SupportsRanges && attempt < _options.MaxRetryAttempts)
             {
                 attempt++;
                 var delay = GetRetryDelay(ex, attempt);
                 Publish(job, speedMeter.BytesPerSecond, $"Segment #{segment.Index + 1} loi, retry lan {attempt} sau {delay.TotalSeconds:0}s: {ex.Message}");
                 await Task.Delay(delay, cancellationToken);
             }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                await _repository.UpdateSegmentAsync(job.Id, segment, CancellationToken.None);
+                throw;
+            }
             catch
             {
+                if (segment.RemainingBytes == 0) segment.Restore(0);
                 segment.MarkFailed();
                 await _repository.UpdateSegmentAsync(job.Id, segment, CancellationToken.None);
                 throw;
@@ -315,6 +346,8 @@ public sealed class DownloadEngine
         DownloadJob job,
         DownloadSegment segment,
         ISafeFileWriter writer,
+        HttpRangeProbeResult source,
+        ResumeProof proof,
         TokenBucketRateLimiter? limiter,
         SpeedMeter speedMeter,
         Func<int> activeSegmentCount,
@@ -351,9 +384,12 @@ public sealed class DownloadEngine
         await using var writeStream = new SegmentFileWriteStream(
             writer,
             start,
+            segment.End,
             limiter,
-            bytesWritten =>
+            block =>
             {
+                proof.Append(segment.Index, block);
+                int bytesWritten = block.Length;
                 segment.AddProgress(bytesWritten);
                 speedMeter.Add(bytesWritten);
                 var now = DateTimeOffset.UtcNow;
@@ -373,7 +409,7 @@ public sealed class DownloadEngine
 
         try
         {
-            await _httpClient.DownloadRangeAsync(job.Url, start, segment.End, writeStream, segmentCts.Token);
+            await _httpClient.DownloadRangeAsync(job.Url, start, segment.End, writeStream, segmentCts.Token, source);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && segmentCts.IsCancellationRequested)
         {
@@ -391,12 +427,9 @@ public sealed class DownloadEngine
             }
         }
 
-        if (segment.RemainingBytes == 0)
-        {
-            segment.MarkCompleted();
-        }
-
-        await _repository.UpdateSegmentAsync(job.Id, segment, cancellationToken);
+        if (segment.RemainingBytes != 0)
+            throw new EndOfStreamException("Segment thiếu dữ liệu.");
+        segment.MarkCompleted();
         Publish(job, speedMeter.BytesPerSecond, $"Segment #{segment.Index + 1} hoan tat.", activeSegmentCount());
     }
 
@@ -415,6 +448,8 @@ public sealed class DownloadEngine
 
             var now = DateTimeOffset.UtcNow;
             var metrics = readMetrics();
+            // Khi throttle rất thấp, một block có thể mất hơn một chu kỳ watchdog.
+            if (limiter != null) continue;
             if (now - metrics.LastBytesAt >= _options.SegmentIdleTimeout)
             {
                 Publish(job, speedMeter.BytesPerSecond, $"Segment #{segment.Index + 1} khong nhan du lieu, retry.", activeSegmentCount());
@@ -422,7 +457,7 @@ public sealed class DownloadEngine
                 return;
             }
 
-            if (limiter is not null || _options.MinimumSegmentBytesPerSecond <= 0)
+            if (_options.MinimumSegmentBytesPerSecond <= 0)
             {
                 continue;
             }
@@ -494,6 +529,7 @@ public sealed class DownloadEngine
         private readonly object _lock = new();
         private readonly Queue<(DateTimeOffset Timestamp, long Bytes)> _samples = new();
         private long _bytesInWindow;
+        private readonly DateTimeOffset _started = DateTimeOffset.UtcNow;
 
         public double BytesPerSecond
         {
@@ -502,7 +538,7 @@ public sealed class DownloadEngine
                 lock (_lock)
                 {
                     Trim();
-                    return _bytesInWindow / 5.0;
+                    return _bytesInWindow / Math.Clamp((DateTimeOffset.UtcNow - _started).TotalSeconds, 0.1, 5);
                 }
             }
         }

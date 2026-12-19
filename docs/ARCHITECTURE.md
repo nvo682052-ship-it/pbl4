@@ -15,7 +15,10 @@ flowchart TB
     OS --> File[".part / final file"]
     Core --> Progress["ProgressReporter"]
     Progress --> UI
-    Benchmark["Benchmark Console"] --> Core
+    UI --> Benchmark["Benchmark + Kestrel"]
+    Benchmark --> Client["Tiến trình client A/B/C/D"]
+    Client --> Networking
+    Client --> OS
 ```
 
 Ung dung khong can web public hay host `localhost`. WinForms goi truc tiep engine local, file duoc tai ve may nguoi dung. Cach nay dung voi muc tieu hoc Windows Thread Pool, Overlapped I/O, socket, disk I/O va quan ly tai nguyen tren may local.
@@ -29,7 +32,7 @@ Ung dung khong can web public hay host `localhost`. WinForms goi truc tiep engin
 | `src/Networking` | HTTP Range client, raw HTTP parser, TCP/UDP probe |
 | `src/OSIntegration` | ThreadPool manager, Overlapped file writer, Named Pipe IPC demo |
 | `src/Persistence` | SQLite metadata cho resume |
-| `src/Benchmark` | Benchmark local 1/4/8 segment |
+| `src/Benchmark` | Benchmark A/B/C/D, 1/2/4/8 worker, tiến trình client riêng |
 
 ## 3. Class diagram
 
@@ -83,7 +86,7 @@ sequenceDiagram
         HTTP->>Server: Range request
         Server-->>HTTP: 206 Partial Content
         HTTP->>Writer: WriteAsync(offset, buffer)
-        Writer->>DB: Update segment progress
+        Engine->>DB: Update segment progress
         Engine-->>UI: Progress event
     end
 ```
@@ -94,14 +97,13 @@ Moi job giu so worker toi da theo gia tri Threads nguoi dung chon. Khi co tu 2 w
 
 | Yeu cau | Code |
 | --- | --- |
-| Windows Thread Pool | `OSIntegration/ThreadPoolManager.cs`, `Core/DownloadEngine.cs` |
+| Windows Thread Pool | `Benchmark/Program.cs` chọn pool cho client, `Benchmark/Transfer.cs` chạy C/D qua Task.Run. UI dùng pool mặc định. |
 | Overlapped I/O | `OSIntegration/SafeFileWriter.cs` dung `FileOptions.Asynchronous` va `RandomAccess.WriteAsync` |
 | Gioi han luong | So worker co dinh theo job va `SemaphoreSlim` trong `ThreadPoolManager` |
 | Can bang tai | `ConcurrentQueue<DownloadSegment>` trong `DownloadEngine`; worker lay chunk tiep theo khi hoan thanh |
 | Critical section | `DownloadJob.TransitionTo`, `SafeFileWriter.WriteAsync`, `SqliteDownloadRepository` |
-| Deadlock prevention | Timeout khi doi semaphore/lock, khong giu lock khi network I/O |
+| Deadlock prevention | WaitAsync có hủy, không giữ khóa vùng ghi qua await |
 | HTTP Range | `Networking/HttpRangeClient.cs`, `HttpRangeParser.cs` |
-| Resume | `.part` file + SQLite segment metadata |
+| Resume | `.part`, metadata DB, `Core/ResumeProof.cs` xác minh SHA-256 và phiên bản nguồn |
 | TCP/UDP | `TcpProbeClient.cs`, `UdpProbeClient.cs` |
 | Benchmark | `src/Benchmark/Program.cs`, `scripts/benchmark.ps1` |
-

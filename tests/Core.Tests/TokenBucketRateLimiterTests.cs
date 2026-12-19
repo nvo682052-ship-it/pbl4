@@ -6,6 +6,13 @@ namespace pbl4.Core.Tests;
 public sealed class TokenBucketRateLimiterTests
 {
     [Fact]
+    public async Task LargerThanCapacityEventuallyCompletes()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        await new TokenBucketRateLimiter(1024).WaitAsync(1536, timeout.Token);
+    }
+
+    [Fact]
     public async Task WaitAsync_WhenTokensAvailable_CompletesQuickly()
     {
         var limiter = new TokenBucketRateLimiter(1024);
@@ -16,4 +23,3 @@ public sealed class TokenBucketRateLimiterTests
         Assert.False(cts.IsCancellationRequested);
     }
 }
-

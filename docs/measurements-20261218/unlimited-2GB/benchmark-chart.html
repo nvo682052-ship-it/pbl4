@@ -1,0 +1,18 @@
+<!doctype html><html lang="vi"><meta charset="utf-8"><title>PBL4 • HTTP Range</title>
+<style>body{ font:15px Segoe UI;margin:4%;color:#173451 }table{border-collapse:collapse;width:100%}
+th,td{padding:9px;text-align:right;border-bottom:1px solid #ccd}th{background:#e3f2f4}
+meter{width:115px;margin-right:8px}p{max-width:1050px;line-height:1.6}</style>
+<h1>Thực nghiệm tải HTTP • unlimited</h1>
+<p>http://127.0.0.1:57946/demo/2GB.bin · 2,000,000,000 byte · windows pool ·
+0 B/s mỗi yêu cầu · 0 B/s tổng (0 = không áp giới hạn).
+Block 262144 byte, D tối đa 8 lệnh ghi. Đã đo 4 lượt, 0 sai hash.</p>
+<p>Đã chọn A, B, C, D · 1 vòng · 4 worker.
+Microsoft Windows NT 10.0.22631.0 · .NET 8.0.30.</p>
+<p>A tuần tự · B thread thủ công · C thread pool, ghi đồng bộ · D thread pool, ghi bất đồng bộ.
+B/C/D dùng 32 đoạn cho tệp lớn. Tất cả đọc HTTP đồng bộ. Tính từ probe đến flush xuống đĩa, loại thời gian SHA-256.
+Mỗi client một tiến trình, lấy mẫu mỗi 100 ms. CPU chuẩn hóa theo 12 CPU logic.
+Peak WS tính từ lúc khởi động client. HTTP và ghi là số thao tác cực đại trong ứng dụng, không phải độ sâu hàng đợi của ổ đĩa.</p>
+<p>Trung bình ± độ lệch chuẩn mẫu (— khi n=1). Tăng tốc = thời gian trung bình A / thời gian trung bình từng nhóm.
+Chỉ tính lượt khớp SHA-256. Nguồn hash: demo_seed.<br><code>C0EEC64CAB4EF1C8335FFFE0722B9D8A7216D07EF0BD9885723A7BEA6A8B9BF6</code></p>
+<table><tr><th>PP</th><th>Worker</th><th>n</th><th>Giây</th><th>MB/s</th><th>CPU %</th><th>WS MiB</th><th>Đỉnh MiB</th>
+<th>Thread</th><th>Pool</th><th>HTTP</th><th>Ghi</th><th>Tăng tốc</th><th>Giảm thời gian</th></tr><tr><td>A</td><td>1</td><td>1</td><td><meter max='2.7463703' value='1.8497224'></meter>1.85 ± —</td><td><meter max='1103.2468001705618' value='1081.2433260255702'></meter>1081.24 ± —</td><td>1.27 ± —</td><td>31.26 ± —</td><td>31.72 ± —</td><td>12.00 ± —</td><td>2.00 ± —</td><td>1.00 ± —</td><td>1.00 ± —</td><td>1.00×</td><td>0.00%</td></tr><tr><td>B</td><td>4</td><td>1</td><td><meter max='2.7463703' value='2.7066729'></meter>2.71 ± —</td><td><meter max='1103.2468001705618' value='738.9145544701762'></meter>738.91 ± —</td><td>4.04 ± —</td><td>34.23 ± —</td><td>35.39 ± —</td><td>19.00 ± —</td><td>5.00 ± —</td><td>4.00 ± —</td><td>4.00 ± —</td><td>0.68×</td><td>-46.33%</td></tr><tr><td>C</td><td>4</td><td>1</td><td><meter max='2.7463703' value='2.7463703'></meter>2.75 ± —</td><td><meter max='1103.2468001705618' value='728.2339165989379'></meter>728.23 ± —</td><td>3.84 ± —</td><td>34.49 ± —</td><td>35.69 ± —</td><td>20.00 ± —</td><td>11.00 ± —</td><td>4.00 ± —</td><td>4.00 ± —</td><td>0.67×</td><td>-48.47%</td></tr><tr><td>D</td><td>4</td><td>1</td><td><meter max='2.7463703' value='1.812831'></meter>1.81 ± —</td><td><meter max='1103.2468001705618' value='1103.2468001705618'></meter>1103.25 ± —</td><td>5.32 ± —</td><td>35.76 ± —</td><td>38.23 ± —</td><td>20.00 ± —</td><td>11.00 ± —</td><td>4.00 ± —</td><td>4.00 ± —</td><td>1.02×</td><td>1.99%</td></tr></table></html>

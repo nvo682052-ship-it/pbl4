@@ -26,6 +26,13 @@ public sealed class ProgressReporter
         }
     }
 
+    public void Unsubscribe(Guid jobId, ChannelReader<DownloadProgressSnapshot> reader)
+    {
+        if (!_subscribers.TryGetValue(jobId, out var channels)) return;
+        lock (channels)
+            channels.RemoveAll(channel => channel.Reader == reader);
+    }
+
     public ChannelReader<DownloadProgressSnapshot> Subscribe(Guid jobId)
     {
         var channel = Channel.CreateBounded<DownloadProgressSnapshot>(new BoundedChannelOptions(64)

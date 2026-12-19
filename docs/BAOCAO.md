@@ -37,7 +37,9 @@ flowchart TB
     Net --> Server["HTTP/HTTPS Server"]
     OS --> File[".part / final file"]
     Core --> UI
-    Bench["Benchmark Console"] --> Core
+    Bench["Benchmark + Kestrel"] --> Client["Tiến trình tải riêng"]
+    Client --> Net
+    Client --> OS
 ```
 
 Ung dung la desktop local app. Khong can web public, khong can server trung gian. File duoc tai truc tiep tu HTTP server ve may nguoi dung.
@@ -51,31 +53,12 @@ Ung dung la desktop local app. Khong can web public, khong can server trung gian
 | Networking | `src/Networking/HttpRangeClient.cs` | HTTP Range |
 | OSIntegration | `src/OSIntegration/SafeFileWriter.cs` | Overlapped I/O writer |
 | Persistence | `src/Persistence/SqliteDownloadRepository.cs` | Resume metadata |
-| Benchmark | `src/Benchmark/Program.cs` | So sanh 1/4/8 worker |
+| Benchmark | `src/Benchmark/Program.cs` | So sánh A/B/C/D với 1/2/4/8 worker |
 
-Chay benchmark:
+Xem [bảng thực nghiệm, điều kiện đo và cách tái lập](THUC_NGHIEM.md) và [kịch bản demo](DEMO_5_PHUT.md).
 
-```powershell
-.\scripts\benchmark.ps1 -Url "http://speedtest.tele2.net/100MB.zip"
-```
+## Chương 5. Kết luận và hướng phát triển
 
-Ket qua:
+Thí nghiệm tách ba câu hỏi. So sánh A với các cấu hình nhiều worker để đánh giá lợi ích của HTTP Range khi có giới hạn từng kết nối. So sánh B với C để khảo sát lập lịch. So sánh C với D để khảo sát đường ghi theo offset. Các lượt đo CPU và bộ nhớ thuộc tiến trình tải, tách khỏi Kestrel. UI dùng ThreadPool mặc định của .NET. Benchmark chọn Windows Thread Pool bằng biến môi trường trước khi khởi động từng client.
 
-- `benchmark-results/benchmark.csv`
-- `benchmark-results/benchmark-chart.html`
-
-## Chuong 5. Ket luan va huong phat trien
-
-Do an da xay dung duoc trinh tai xuong HTTP phan doan bang WinForms, co ThreadPool, SemaphoreSlim, Overlapped I/O, SQLite resume, HTTP Range, retry, throttle, pause/resume/cancel va benchmark. Huong nay phu hop hoc thuat hon web public vi tai nguyen download nam tren may nguoi dung, khong don tai len server.
-
-Han che:
-
-- Chua co dialog chon file.
-- Chua co checksum SHA-256 sau khi tai.
-- Proxy/DNS custom moi nam o tang thiet ke, chua dua len UI.
-
-Huong phat trien:
-
-- Adaptive concurrency theo toc do mang.
-- Checksum file.
-- MSIX/installer de cai nhu ung dung Windows that.
+Khi tiếp tục tải, engine chỉ tái sử dụng các đoạn khớp nguồn, phạm vi và SHA-256. Benchmark tính SHA-256 toàn tệp sau thời điểm kết thúc đo. Cần thêm thực nghiệm trên nhiều ổ đĩa, liên kết Internet thực và trace hệ điều hành trước khi khái quát kết quả.

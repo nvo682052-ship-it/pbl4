@@ -39,7 +39,8 @@ internal sealed class FakeHttpRangeClient : IHttpRangeClient
         long start,
         long end,
         Stream destination,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        HttpRangeProbeResult? source = null)
     {
         _requestedRanges.Enqueue((start, end));
         if (_beforeDownload is not null)

@@ -9,6 +9,6 @@ public interface IHttpRangeClient
         long start,
         long end,
         Stream destination,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        HttpRangeProbeResult? source = null);
 }
-

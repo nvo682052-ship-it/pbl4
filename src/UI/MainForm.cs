@@ -124,7 +124,7 @@ public sealed class MainForm : Form
 
         inputPanel.Controls.Add(CreateLabeledControl("URL (2 mục đầu là mô phỏng)", _urlTextBox), 0, 0);
         inputPanel.Controls.Add(CreateOutputPathControl(), 1, 0);
-        inputPanel.Controls.Add(CreateLabeledControl("Threads", _segmentsInput), 2, 0);
+        inputPanel.Controls.Add(CreateLabeledControl("Workers", _segmentsInput), 2, 0);
         inputPanel.Controls.Add(CreateLabeledControl("Limit KiB/s", _limitInput), 3, 0);
 
         ConfigureButton(_startButton, "Tải xuống", async () => await StartAsync(), width: 112);
@@ -141,6 +141,13 @@ public sealed class MainForm : Form
         commandPanel.Controls.Add(_pauseButton);
         commandPanel.Controls.Add(_resumeButton);
         commandPanel.Controls.Add(_cancelButton);
+        var benchmark = new Button { Text = "Benchmark", Width = 108, Height = 30 };
+        benchmark.Click += (_, _) =>
+        {
+            using var dialog = new BenchmarkForm();
+            dialog.ShowDialog(this);
+        };
+        commandPanel.Controls.Add(benchmark);
         commandPanel.Controls.Add(_statusLabel);
 
         ConfigureGrid();
@@ -330,6 +337,9 @@ public sealed class MainForm : Form
             }
 
             var outputPath = Path.GetFullPath(rawOutputPath);
+            if (File.Exists(outputPath) && MessageBox.Show(this, "Tệp đích đã tồn tại. Ghi đè khi tải xong?",
+                    "Xác nhận", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                return;
             PrepareDemoServer(url.AbsoluteUri);
             var bandwidthLimit = _limitInput.Value > 0 ? (long?)_limitInput.Value * 1024 : null;
             var job = await _engine.CreateAsync(new pbl4.Core.CreateDownloadRequest(url, outputPath, (int)_segmentsInput.Value, bandwidthLimit));
@@ -407,15 +417,15 @@ public sealed class MainForm : Form
         var item = SelectedItem();
         if (item is null) return;
         await _engine.PauseAsync(item.Id);
-        item.State = DownloadState.Paused.ToString();
+        item.State = (await _engine.FindAsync(item.Id))!.State.ToString();
         UpdateCommandButtons();
         AddLog($"Pause requested: {item.Id}");
     }
 
-    private async Task ResumeSelectedAsync()
+    private Task ResumeSelectedAsync()
     {
         var item = SelectedItem();
-        if (item is null) return;
+        if (item is null) return Task.CompletedTask;
         try
         {
             PrepareDemoServer(item.Url);
@@ -423,13 +433,22 @@ public sealed class MainForm : Form
         catch (Exception ex)
         {
             MessageBox.Show(this, ex.Message, "May chu mo phong", MessageBoxButtons.OK, MessageBoxIcon.Error);
-            return;
+            return Task.CompletedTask;
         }
         SubscribeToEvents(item.Id);
-        _ = Task.Run(async () => await _engine.ResumeAsync(item.Id));
+        long? limit = _limitInput.Value > 0 ? (long)_limitInput.Value * 1024 : null;
+        _ = ResumeInBackgroundAsync(item.Id, limit);
+        item.FinishedAt = null;
         item.State = DownloadState.Running.ToString();
         UpdateCommandButtons();
         AddLog($"Resume requested: {item.Id}");
+        return Task.CompletedTask;
+    }
+
+    private async Task ResumeInBackgroundAsync(Guid id, long? limit)
+    {
+        try { await Task.Run(() => _engine.ResumeAsync(id, limit)); }
+        catch (Exception ex) { AddLog($"Resume failed: {ex.Message}"); }
     }
 
     private async Task CancelSelectedAsync()
@@ -437,7 +456,7 @@ public sealed class MainForm : Form
         var item = SelectedItem();
         if (item is null) return;
         await _engine.CancelAsync(item.Id);
-        item.State = DownloadState.Canceled.ToString();
+        item.State = (await _engine.FindAsync(item.Id))!.State.ToString();
         UpdateCommandButtons();
         AddLog($"Cancel requested: {item.Id}");
     }
@@ -455,47 +474,34 @@ public sealed class MainForm : Form
         var cts = new CancellationTokenSource();
         _eventSubscriptions[jobId] = cts;
 
-        _ = Task.Run(async () =>
+        var reader = _engine.Subscribe(jobId);
+        _ = ReadEventsAsync();
+
+        // Tiếp tục trên UI thread để danh sách đăng ký và các control dùng cùng ngữ cảnh.
+        async Task ReadEventsAsync()
         {
             try
             {
-                var reader = _engine.Subscribe(jobId);
                 await foreach (var progress in reader.ReadAllAsync(cts.Token))
                 {
-                    if (!ShouldUpdateUi(progress))
-                    {
-                        continue;
-                    }
-
-                    BeginInvoke(() =>
-                    {
-                        if (!_downloadById.TryGetValue(progress.JobId, out var item))
-                        {
-                            return;
-                        }
-
-                        item.ApplyProgress(progress);
-                        UpdateCommandButtons();
-                        AddProgressLog(progress);
-                    });
-
+                    if (!ShouldUpdateUi(progress) || !_downloadById.TryGetValue(jobId, out var item)) continue;
+                    item.ApplyProgress(progress);
+                    UpdateCommandButtons();
+                    AddProgressLog(progress);
                     if (progress.State is DownloadState.Completed or DownloadState.Failed or DownloadState.Canceled)
-                    {
                         break;
-                    }
                 }
             }
-            catch (OperationCanceledException)
-            {
-            }
+            catch (OperationCanceledException) { }
             finally
             {
+                _engine.Unsubscribe(jobId, reader);
                 _eventSubscriptions.Remove(jobId);
                 _lastUiLogAt.Remove(jobId);
                 _lastUiProgressAt.Remove(jobId);
                 cts.Dispose();
             }
-        });
+        }
     }
 
     private static DownloadItemViewModel ToViewModel(DownloadJob job)
@@ -615,7 +621,7 @@ public sealed class MainForm : Form
 
     private void DisposeSubscriptions()
     {
-        foreach (var cts in _eventSubscriptions.Values)
+        foreach (var cts in _eventSubscriptions.Values.ToArray())
         {
             cts.Cancel();
             cts.Dispose();

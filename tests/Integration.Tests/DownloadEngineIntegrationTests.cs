@@ -8,6 +8,27 @@ namespace pbl4.Integration.Tests;
 public sealed class DownloadEngineIntegrationTests
 {
     [Fact]
+    public async Task PauseWaitsForWorkerAndImmediateResumeSucceeds()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var bytes = Enumerable.Range(0, 128).Select(i => (byte)i).ToArray();
+        var client = new FakeHttpRangeClient(bytes, beforeDownload: async (_, _, token) =>
+        {
+            if (started.TrySetResult()) await Task.Delay(Timeout.Infinite, token);
+        });
+        var engine = new DownloadEngine(client, new SegmentPlanner(), new InMemoryDownloadRepository(), new ProgressReporter());
+        var job = await engine.CreateAsync(new(new Uri("https://example.test/demo"), CreateTempOutputPath(), 1));
+        var start = engine.StartAsync(job.Id);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await engine.PauseAsync(job.Id).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(DownloadState.Paused, (await engine.FindAsync(job.Id))!.State);
+        await engine.ResumeAsync(job.Id);
+        await start;
+        Assert.Equal(bytes, await File.ReadAllBytesAsync(job.OutputPath));
+        TryDelete(job.OutputPath);
+    }
+
+    [Fact]
     public async Task CreateAsync_WhenServerSupportsRanges_CreatesMultipleSegments()
     {
         var engine = CreateEngine(new byte[16], out _, out var repository);
@@ -60,7 +81,7 @@ public sealed class DownloadEngineIntegrationTests
     }
 
     [Fact]
-    public async Task StartAsync_WithExistingSegmentProgress_RequestsOnlyRemainingBytes()
+    public async Task StartAsync_MissingPart_RedownloadsAndChecksHash()
     {
         var content = Enumerable.Range(0, 12).Select(i => (byte)(i + 1)).ToArray();
         var http = new FakeHttpRangeClient(content);
@@ -82,10 +103,10 @@ public sealed class DownloadEngineIntegrationTests
         var engine = new DownloadEngine(http, new SegmentPlanner(), repository, new ProgressReporter());
 
         await engine.StartAsync(job.Id);
+        Assert.Equal(System.Security.Cryptography.SHA256.HashData(content),
+            System.Security.Cryptography.SHA256.HashData(await File.ReadAllBytesAsync(outputPath)));
         TryDelete(outputPath);
-
-        Assert.Contains(http.RequestedRanges, range => range.Start == 8 && range.End == 11);
-        Assert.DoesNotContain(http.RequestedRanges, range => range.Start == 0);
+        Assert.Contains(http.RequestedRanges, range => range.Start == 0);
     }
 
     [Fact]
@@ -166,4 +187,3 @@ public sealed class DownloadEngineIntegrationTests
         }
     }
 }
-
